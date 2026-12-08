@@ -43,18 +43,14 @@ The site is only as strong as the passphrase. Use **four or more random words** 
 
 ### 2. Push this folder to it
 
-From this folder (`honeymoon-site/`):
+This folder (`honeymoon-site/`) is already a git repository on `main`, with the site committed and `content/` excluded. Connect it to GitHub and push:
 
 ```bash
-git init -b main
-git add .
-git status            # check: NOTHING under content/ should be listed
-git commit -m "Honeymoon site"
 git remote add origin https://github.com/<your-username>/fs-honeymoon.git
 git push -u origin main
 ```
 
-If `git status` lists anything in `content/`, stop. The `.gitignore` is missing or was edited.
+Before every commit, run `git status`. If it ever lists anything in `content/`, stop: the `.gitignore` is missing or was edited.
 
 ### 3. Build the encrypted data
 
