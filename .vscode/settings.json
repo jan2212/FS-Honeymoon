@@ -1,0 +1,6 @@
+{
+    "liveServer.settings.port": 5501,
+    "liveServer.settings.root": "/docs",
+    "liveServer.settings.host": "localhost",
+    "liveServer.settings.ignoreFiles": [".vscode/**", "content/**", "tools/**"]
+}
