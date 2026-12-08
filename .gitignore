@@ -1,0 +1,6 @@
+# Private, unencrypted trip content. NEVER commit this folder.
+content/
+
+node_modules/
+.DS_Store
+*.log

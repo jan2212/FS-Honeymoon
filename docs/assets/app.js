@@ -1,0 +1,965 @@
+// F&S Honeymoon — single-page app. No build step; the trip data arrives encrypted in data/bundle.json
+// (see tools/build.mjs) and is decrypted in the browser with the shared passphrase.
+
+const KEY_STORE = 'fs.key';
+const PREFS = 'fs.prefs';
+const SYNC = 'fs.lastSync';
+const app = document.getElementById('app');
+
+const state = {
+  bundle: null,      // encrypted bundle as fetched
+  key: null,         // CryptoKey
+  trip: null,        // decrypted trip.json
+  manifest: {},      // path -> { id, type, size }
+  model: null,       // derived data
+  urls: new Map(),   // path -> blob URL
+  maps: [],
+  filters: { leg: '', type: '', date: '' },
+  photoLeg: 'all',
+  docFilter: { traveller: 'all', leg: 'all' },
+};
+
+const prefs = Object.assign({ hideRefs: false }, JSON.parse(localStorage.getItem(PREFS) || '{}'));
+const savePrefs = () => localStorage.setItem(PREFS, JSON.stringify(prefs));
+
+// ---------------------------------------------------------------- time
+// Add ?now=2026-12-19T05:00:00Z to the URL to preview the site as it will look on that date.
+const NOW_OVERRIDE = new URLSearchParams(location.search).get('now');
+const now = () => (NOW_OVERRIDE ? new Date(NOW_OVERRIDE) : new Date());
+const pad = (n) => String(n).padStart(2, '0');
+const localISO = (d = now()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const D = (iso) => new Date(iso + 'T00:00:00Z');
+const fmt = (iso, o) => D(iso).toLocaleDateString('en-GB', { timeZone: 'UTC', ...o });
+const fmtDay = (iso) => fmt(iso, { weekday: 'short', day: 'numeric', month: 'short' });
+const fmtShort = (iso) => fmt(iso, { day: 'numeric', month: 'short' });
+const nightsBetween = (a, b) => Math.round((D(b) - D(a)) / 864e5);
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+const shiftTime = (t, mins) => {
+  const [h, m] = t.split(':').map(Number);
+  const v = Math.min(Math.max(h * 60 + m + mins, 0), 23 * 60 + 59);
+  return `${pad(Math.floor(v / 60))}:${pad(v % 60)}`;
+};
+const toUTC = (date, time, tz) => {
+  const off = state.trip.timezones[tz]?.offset ?? 0;
+  const [y, mo, d] = date.split('-').map(Number);
+  const [h, mi] = time.split(':').map(Number);
+  return Date.UTC(y, mo - 1, d, h, mi) - off * 3600e3;
+};
+const dateRange = (a, b) => {
+  const da = D(a), db = D(b);
+  if (da.getUTCMonth() === db.getUTCMonth()) return `${da.getUTCDate()}–${fmtShort(b)}`;
+  return `${fmtShort(a)} – ${fmtShort(b)}`;
+};
+
+// ---------------------------------------------------------------- html helpers
+const h = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const md = (s) => h(s).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/`(.+?)`/g, '<code>$1</code>');
+const tbc = (label = 'TBC') => `<span class="tbc">${h(label)}</span>`;
+const val = (v, label) => (v === null || v === undefined || v === '' ? tbc(label) : h(v));
+const dot = (s) => `<span class="dot ${h(s)}" aria-hidden="true"></span>`;
+const STATUS_TEXT = { ok: 'Confirmed', warn: 'Needs checking', missing: 'Not booked' };
+const statusBadge = (s, text) => `<span class="badge">${dot(s)}${h(text || STATUS_TEXT[s] || s)}</span>`;
+const refPill = (ref, label) => (ref
+  ? `<span class="ref">${label ? `<span class="ref-label">${h(label)}</span>` : ''}<code>${h(ref)}</code><button type="button" data-copy="${h(ref)}" aria-label="Copy ${h(ref)}" title="Copy">⧉</button></span>`
+  : tbc());
+const telLink = (p) => `<a href="tel:${h(p.replace(/[^\d+]/g, ''))}">${h(p)}</a>`;
+const fileImg = (path, alt, cls = '') => `<img data-file="${h(path)}" alt="${h(alt || '')}" class="${cls}" loading="lazy">`;
+
+// ---------------------------------------------------------------- illustrations
+// Placeholder landscapes in each leg's tint, used until real photos are added in trip.json.
+function rng(seed) { let s = seed; return () => ((s = (s * 9301 + 49297) % 233280) / 233280); }
+function ridge(base, amp, seed, fill, freq = 1, opacity = 1) {
+  const r = rng(seed); const p1 = r() * 6, p2 = r() * 6, p3 = r() * 6;
+  let d = 'M0 900 L0 ' + base;
+  for (let x = 0; x <= 1600; x += 16) {
+    const y = base - amp * (Math.sin(x / 260 * freq + p1) * 0.6 + Math.sin(x / 110 * freq + p2) * 0.3 + Math.sin(x / 41 * freq + p3) * 0.1);
+    d += ` L${x} ${y.toFixed(1)}`;
+  }
+  return `<path d="${d} L1600 900 Z" fill="${fill}" opacity="${opacity}"/>`;
+}
+function trees(base, seed, fill, n = 70, size = 26) {
+  const r = rng(seed); let out = '';
+  for (let i = 0; i < n; i++) {
+    const x = (i / n) * 1640 - 20 + r() * 20, s = size * (0.6 + r() * 0.8), y = base + r() * 30;
+    out += `<ellipse cx="${x.toFixed(0)}" cy="${y.toFixed(0)}" rx="${(s * 0.9).toFixed(0)}" ry="${s.toFixed(0)}" fill="${fill}"/>`;
+  }
+  return out + `<rect x="0" y="${base + 10}" width="1600" height="${900 - base}" fill="${fill}"/>`;
+}
+const acacia = (x, y, s, fill) => `<g transform="translate(${x} ${y}) scale(${s})" fill="${fill}"><path d="M-3 0 L3 0 L4 -55 L26 -82 L22 -85 L3 -64 L1 -92 L-2 -92 L-3 -64 L-24 -86 L-28 -83 L-5 -55 Z"/><ellipse cx="2" cy="-96" rx="78" ry="11"/><ellipse cx="-30" cy="-88" rx="40" ry="8"/><ellipse cx="34" cy="-89" rx="38" ry="7"/></g>`;
+const palm = (x, y, s, fill) => `<g transform="translate(${x} ${y}) scale(${s})" fill="none" stroke="${fill}" stroke-linecap="round"><path d="M0 0 C 6 -60 18 -120 30 -170" stroke-width="9"/><g stroke-width="5"><path d="M30 -170 C 60 -190 90 -180 110 -150"/><path d="M30 -170 C 0 -195 -35 -190 -55 -160"/><path d="M30 -170 C 45 -215 75 -225 100 -215"/><path d="M30 -170 C 15 -215 -15 -225 -40 -210"/><path d="M30 -170 C 60 -170 80 -150 85 -120"/></g></g>`;
+
+function scene(kind = 'hero', id = 's') {
+  const g = (stops) => `<linearGradient id="${id}-sky" x1="0" y1="0" x2="0" y2="1">${stops.map(([o, c]) => `<stop offset="${o}" stop-color="${c}"/>`).join('')}</linearGradient>`;
+  const open = (defs) => `<svg viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false"><defs>${defs}</defs><rect width="1600" height="900" fill="url(#${id}-sky)"/>`;
+  switch (kind) {
+    case 'forest':
+      return open(g([[0, '#AFC2A6'], [0.55, '#DCE3D2'], [1, '#EEF0E6']]))
+        + ridge(420, 70, 3, '#93AD8B', 0.8, 0.9) + trees(470, 4, '#6F9268', 60, 24)
+        + ridge(560, 50, 5, '#557D4E', 1.2) + trees(600, 6, '#3F6B3A', 70, 30)
+        + trees(730, 7, '#2B4A28', 50, 44) + '</svg>';
+    case 'city': {
+      const r = rng(9); let b = '';
+      for (let x = 0; x < 1600; x += 46 + r() * 30) { const w = 36 + r() * 50, hgt = 90 + r() * 240; b += `<rect x="${x.toFixed(0)}" y="${(700 - hgt).toFixed(0)}" width="${w.toFixed(0)}" height="${(hgt + 10).toFixed(0)}" fill="#59606E"/>`; }
+      return open(g([[0, '#8E97AA'], [0.6, '#D9C3AE'], [1, '#F0D9BC']]))
+        + `<circle cx="1180" cy="560" r="70" fill="#F6E2C4" opacity=".9"/>` + ridge(600, 40, 2, '#9AA0AE', 0.7, 0.8)
+        + b + `<rect x="760" y="250" width="16" height="460" fill="#4B5260"/><ellipse cx="768" cy="300" rx="34" ry="22" fill="#4B5260"/><rect x="764" y="190" width="8" height="70" fill="#4B5260"/>`
+        + `<rect y="700" width="1600" height="200" fill="#3E4450"/>` + acacia(260, 760, 0.9, '#2E333C') + acacia(1380, 770, 1.1, '#2E333C') + '</svg>';
+    }
+    case 'sea':
+      return open(g([[0, '#9FD2DD'], [0.6, '#E8EBDD'], [1, '#F6E4C6']]) + `<linearGradient id="${id}-sea" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4FA3B1"/><stop offset="1" stop-color="#1E7A8C"/></linearGradient>`)
+        + `<circle cx="1220" cy="420" r="60" fill="#FFF3DA" opacity=".9"/>` + ridge(470, 12, 4, '#C9D9C9', 0.5, 0.9)
+        + `<rect y="480" width="1600" height="420" fill="url(#${id}-sea)"/>`
+        + `<g fill="#F7F1E4"><path d="M760 470 L760 380 L705 465 Z"/><path d="M690 472 Q735 490 785 472 Z" fill="#5B4632"/></g>`
+        + ridge(720, 26, 8, '#EAD9B8', 0.6) + palm(170, 760, 1.6, '#24574F') + palm(1420, 790, 1.2, '#24574F') + '</svg>';
+    case 'savanna':
+      return open(g([[0, '#EBC489'], [0.55, '#F2D7A6'], [1, '#F6E6C2']]))
+        + `<circle cx="1080" cy="470" r="90" fill="#FFF1D2" opacity=".95"/>` + ridge(480, 30, 2, '#D3A86A', 0.5, 0.8)
+        + ridge(560, 18, 3, '#C08C44', 0.6) + ridge(680, 14, 6, '#B07A2A', 0.8) + ridge(790, 10, 7, '#8A5C1E', 1.1)
+        + acacia(330, 640, 1.5, '#5E3F14') + acacia(1290, 700, 2.1, '#4C3210') + acacia(820, 590, 0.7, '#7A5420') + '</svg>';
+    default: // hero: golden hour over hills
+      return open(g([[0, '#7FA4BC'], [0.45, '#E9C79A'], [0.7, '#F1B877'], [1, '#D98C4E']]))
+        + `<circle cx="1110" cy="560" r="96" fill="#FFE7BE" opacity=".95"/>`
+        + ridge(560, 70, 11, '#B98962', 0.6, 0.65) + ridge(620, 55, 12, '#8F6A47', 0.8, 0.85)
+        + ridge(700, 40, 13, '#5F4730', 1) + ridge(800, 24, 14, '#3A2B1D', 1.3)
+        + acacia(260, 790, 1.9, '#2A1E13') + acacia(1360, 820, 2.6, '#22180F') + acacia(760, 735, 0.8, '#3A2B1D') + '</svg>';
+  }
+}
+const LEG_SCENE = { uganda: 'forest', johannesburg: 'city', mozambique: 'sea', tanzania: 'savanna' };
+const legScene = (leg, id) => scene(LEG_SCENE[leg?.id] || 'hero', id);
+let sceneId = 0;
+const legVisual = (leg) => (leg.image ? fileImg(leg.image, `${leg.name}`) : legScene(leg, `sc${sceneId++}`));
+
+// ---------------------------------------------------------------- crypto
+const b64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+const toB64 = (buf) => { let s = ''; new Uint8Array(buf).forEach((b) => { s += String.fromCharCode(b); }); return btoa(s); };
+
+async function deriveRaw(pass, kdf) {
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pass), 'PBKDF2', false, ['deriveBits']);
+  return crypto.subtle.deriveBits({ name: 'PBKDF2', hash: kdf.hash || 'SHA-256', salt: b64(kdf.salt), iterations: kdf.iter }, base, 256);
+}
+const importKey = (raw) => crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['decrypt']);
+async function openBundle(bundle, key) {
+  const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64(bundle.iv) }, key, b64(bundle.ct));
+  return JSON.parse(new TextDecoder().decode(pt));
+}
+
+async function fileURL(path) {
+  if (state.urls.has(path)) return state.urls.get(path);
+  const entry = state.manifest[path];
+  if (!entry) return null;
+  const p = (async () => {
+    const res = await fetch(`data/f/${entry.id}.bin`);
+    if (!res.ok) throw new Error('fetch failed');
+    const buf = new Uint8Array(await res.arrayBuffer());
+    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: buf.slice(0, 12) }, state.key, buf.slice(12));
+    return URL.createObjectURL(new Blob([pt], { type: entry.type }));
+  })();
+  state.urls.set(path, p);
+  try { return await p; } catch (e) { state.urls.delete(path); throw e; }
+}
+
+function hydrateFiles(root = document) {
+  root.querySelectorAll('img[data-file]:not([src])').forEach(async (img) => {
+    try { const u = await fileURL(img.dataset.file); if (u) img.src = u; } catch { img.alt = (img.alt || 'Photo') + ' (offline)'; }
+  });
+}
+
+// ---------------------------------------------------------------- model
+function buildModel(trip) {
+  const legs = trip.legs;
+  const legById = Object.fromEntries(legs.map((l) => [l.id, l]));
+  const placeById = Object.fromEntries(trip.places.map((p) => [p.id, p]));
+  const airport = (c) => trip.airports[c]?.name || c;
+  const ev = [];
+
+  trip.flights.forEach((f) => ev.push({
+    kind: 'flight', icon: '✈️', leg: f.leg, date: f.date, time: f.dep, tz: f.depTz, sort: f.dep || '12:00',
+    arrSort: f.arr && !f.arrDays ? f.arr : null,
+    title: [f.from, f.via, f.to].filter(Boolean).join(' → '),
+    sub: `${f.airline} ${f.number}${f.arr ? ` · arrives ${f.arr}${f.arrDays ? ' (+1)' : ''} ${f.arrTz}` : ''}`,
+    ref: f.ref, status: f.status, short: `${f.number} to ${airport(f.to).split(' ')[0]}`,
+  }));
+  trip.stays.forEach((s) => {
+    const n = nightsBetween(s.checkIn, s.checkOut);
+    ev.push({ kind: 'stay', icon: '🏨', leg: s.leg, date: s.checkIn, time: /^\d\d:\d\d$/.test(s.checkInTime || '') ? s.checkInTime : null, tz: s.tz, sort: '23:00',
+      title: `Check in · ${s.name}`, sub: [plural(n, 'night'), s.room, s.board].filter(Boolean).join(' · '), ref: s.ref, refLabel: s.refLabel, status: s.status, short: `Check in at ${s.name}` });
+    ev.push({ kind: 'stay', icon: '🧳', leg: s.leg, date: s.checkOut, time: /^\d\d:\d\d$/.test(s.checkOutTime || '') ? s.checkOutTime : null, tz: s.tz, sort: '06:00',
+      title: `Check out · ${s.name}`, sub: s.checkOutTime && !/^\d\d:\d\d$/.test(s.checkOutTime) ? s.checkOutTime : '', status: 'ok', short: `Check out of ${s.name}` });
+  });
+  trip.transfers.forEach((t) => ev.push({
+    kind: 'transfer', icon: '🚗', leg: t.leg, date: t.date, time: t.time, tz: t.tz, sort: t.time,
+    title: `${t.from} → ${t.to}`, sub: [t.provider, t.type].filter(Boolean).join(' · ') + (t.notes ? ` — ${t.notes}` : ''),
+    status: t.status, short: `Transfer to ${t.to}`, from: t.from, to: t.to,
+  }));
+  trip.activities.filter((a) => a.date).forEach((a) => ev.push({
+    kind: 'activity', icon: /gorilla/i.test(a.title) ? '🦍' : /birthday/i.test(a.title) ? '🎂' : '✨', leg: a.leg, date: a.date, time: a.time, tz: legById[a.leg] ? (trip.stays.find((s) => s.leg === a.leg)?.tz || 'EAT') : 'EAT',
+    sort: a.time || '09:00', title: a.title, sub: a.notes || '', status: a.status, short: a.title,
+  }));
+
+  // Untimed transfers are placed just before/after that day's flight so each day reads in order.
+  ev.filter((e) => e.kind === 'transfer' && !e.sort).forEach((e) => {
+    const flights = ev.filter((f) => f.kind === 'flight' && f.date === e.date).sort((a, b) => a.sort.localeCompare(b.sort));
+    if (flights.length && /airport|airstrip/i.test(e.to)) e.sort = shiftTime(flights[0].sort, -1);
+    else if (flights.length && /airport|airstrip/i.test(e.from)) { const f = flights[flights.length - 1]; e.sort = shiftTime(f.arrSort || f.sort, 1); }
+    else e.sort = '12:30';
+  });
+  const order = { stay: 0, transfer: 1, flight: 2, activity: 3 };
+  ev.sort((a, b) => a.date.localeCompare(b.date) || a.sort.localeCompare(b.sort) || order[a.kind] - order[b.kind]);
+  ev.forEach((e) => { e.utc = e.time ? toUTC(e.date, e.time, e.tz) : null; });
+
+  const legItems = (id) => [...trip.flights, ...trip.stays, ...trip.transfers, ...trip.activities].filter((x) => x.leg === id);
+  legs.forEach((l) => {
+    l.nights = trip.stays.filter((s) => s.leg === l.id).reduce((n, s) => n + nightsBetween(s.checkIn, s.checkOut), 0);
+    l.status = legItems(l.id).some((x) => x.status === 'missing') ? 'missing' : (l.todo?.length ? 'warn' : 'ok');
+    l.badge = l.todo?.length ? plural(l.todo.length, 'open item') : 'All booked';
+  });
+  const totalNights = trip.stays.reduce((n, s) => n + nightsBetween(s.checkIn, s.checkOut), 0);
+  const days = [...new Set(ev.map((e) => e.date))];
+  return { legs, legById, placeById, events: ev, totalNights, days, airport };
+}
+
+function currentLeg() {
+  const t = localISO();
+  const m = state.model;
+  return m.legs.find((l) => l.start <= t && t < l.end) || m.legs.find((l) => l.start > t) || null;
+}
+function nextEvent() {
+  const n = now().getTime();
+  return state.model.events.find((e) => e.utc && e.utc > n) || null;
+}
+function nextUp() {
+  const t = now(); const start = D(state.trip.trip.start); const end = D(state.trip.trip.end);
+  const today = D(localISO(t));
+  if (today < start) {
+    const days = Math.round((start - today) / 864e5);
+    return days === 1 ? 'Tomorrow!' : `${days} days to go`;
+  }
+  if (today > end) return 'Welcome home';
+  const e = nextEvent();
+  return e ? `${e.short} · ${e.date === localISO(t) ? '' : fmtDay(e.date) + ' '}${e.time}` : 'Enjoy today';
+}
+
+// ---------------------------------------------------------------- shared layout
+const NAV = [['today', 'Itinerary'], ['map', 'Map'], ['uganda', 'Uganda'], ['mozambique', 'Mozambique'], ['tanzania', 'Tanzania'], ['documents', 'Documents'], ['photos', 'Photos'], ['contacts', 'Contacts']];
+const TABS = [['today', '📅', 'Today'], ['map', '🗺️', 'Map'], ['documents', '📄', 'Docs'], ['photos', '📷', 'Photos']];
+
+function nav(route, over) {
+  return `<header class="nav ${over ? 'over' : ''}" id="nav"><div class="wrap nav-inner">
+    <a class="logo" href="#/" aria-label="F&S home">F&amp;S</a>
+    <nav class="nav-links" aria-label="Main">${NAV.map(([r, l]) => `<a href="#/${r}" ${route === r ? 'aria-current="page"' : ''}>${l}</a>`).join('')}</nav>
+    <div class="nav-tools">
+      <button type="button" data-action="hide-refs" aria-pressed="${prefs.hideRefs}" title="${prefs.hideRefs ? 'Show' : 'Hide'} booking refs">${prefs.hideRefs ? '🙈' : '👁'}</button>
+      <button type="button" class="menu-btn" data-action="menu" aria-label="Open menu">☰</button>
+    </div>
+  </div></header>
+  <div class="menu" id="menu" role="dialog" aria-label="Menu"><div class="menu-head"><a class="logo" href="#/">F&amp;S</a><button type="button" class="icon-btn" data-action="menu-close" aria-label="Close menu">✕</button></div>
+    <nav>${[['', 'Home'], ...NAV, ['johannesburg', 'Johannesburg']].map(([r, l]) => `<a href="#/${r}">${l}</a>`).join('')}</nav>
+    <div style="margin-top:auto;display:flex;gap:8px"><button class="btn secondary" data-action="lock">🔒 Lock this device</button></div>
+  </div>
+  <nav class="tabbar" aria-label="Quick">${TABS.map(([r, i, l]) => `<a href="#/${r}" ${route === r ? 'aria-current="page"' : ''}><span>${i}</span>${l}</a>`).join('')}</nav>`;
+}
+
+function footer() {
+  const t = state.trip; const c = t.contacts;
+  const pick = (name) => c.find((x) => x.name === name);
+  const line = (x) => (x ? `<li>${h(x.name)}${x.phone?.[0] ? `<br>${telLink(x.phone[0])}` : ''}</li>` : '');
+  return `<footer class="footer"><div class="wrap">
+    <div class="footer-grid">
+      <div><div class="big">F&amp;S</div><p style="opacity:.7;max-width:300px">${h(t.trip.dateLabel)}. ${h(t.trip.countries.join(' · '))}.</p></div>
+      <div><h4>Emergency</h4><ul>${line(pick('Generali (Fredi)'))}${line(pick('Würzburger (Sophie)'))}<li><a href="#/contacts">German embassies →</a></li></ul></div>
+      <div><h4>Agents</h4><ul>${line(pick('Bridget Cohen'))}${line(pick('Jacqueline FitzGerald'))}${line(pick('Vanessa'))}</ul></div>
+      <div><h4>This site</h4><ul><li>Maintained by ${h(t.meta.maintainer.name)}${t.meta.maintainer.phone ? `<br>${telLink(t.meta.maintainer.phone)}` : ''}</li><li><a href="#/contacts">All contacts →</a></li><li><a href="#/print">Print the itinerary →</a></li></ul></div>
+    </div>
+    <div class="footer-bottom"><span>Last updated ${h(fmt(t.meta.updated, { day: 'numeric', month: 'long', year: 'numeric' }))}</span><span><button data-action="lock">Lock this device</button></span></div>
+  </div></footer>`;
+}
+
+function sectionChip(n, label) { return `<span class="section-chip"><b>${h(n)}</b>${h(label)}</span>`; }
+
+// ---------------------------------------------------------------- components
+function factsStrip(items, button) {
+  return `<div class="facts">${items.map(([k, v]) => `<div class="fact"><small>${h(k)}</small><strong>${v}</strong></div>`).join('')}${button}</div>`;
+}
+
+function legCard(l) {
+  return `<a class="leg-card" href="#/${l.id}" style="--tint:${l.tint}">
+    <div class="img">${legVisual(l)}${statusBadge(l.status, l.badge)}<div class="chips">${l.chips.map((c) => `<span class="chip">${h(c)}</span>`).join('')}</div></div>
+    <div class="body"><h3>${h(l.flag)} ${h(l.name)}</h3><p>${h(l.title)}</p>
+      <div class="info-row">${Object.entries(l.infoRow).map(([k, v]) => `<div><small>${h(k)}</small>${h(v)}</div>`).join('')}</div>
+      <div class="foot"><span class="small muted">${h(l.dateLabel)}</span><span class="arrow" aria-hidden="true">↗</span></div></div>
+  </a>`;
+}
+
+function filterBar(id, { leg = true } = {}) {
+  const f = state.filters; const m = state.model;
+  return `<form class="filters" data-filter="${id}">
+    ${leg ? `<label><small>Leg</small><select name="leg"><option value="">All legs</option>${m.legs.map((l) => `<option value="${l.id}" ${f.leg === l.id ? 'selected' : ''}>${h(l.flag)} ${h(l.name)}</option>`).join('')}</select></label>` : ''}
+    <label><small>Type</small><select name="type"><option value="">Everything</option>${[['flight', 'Flights'], ['stay', 'Stays'], ['transfer', 'Transfers'], ['activity', 'Activities']].map(([v, t]) => `<option value="${v}" ${f.type === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+    <label><small>Date</small><select name="date"><option value="">Any day</option>${m.days.map((d) => `<option value="${d}" ${f.date === d ? 'selected' : ''}>${fmtDay(d)}</option>`).join('')}</select></label>
+    <button class="btn" type="submit">Show</button>
+  </form>`;
+}
+
+function timeline(events, { scrollToday = false } = {}) {
+  if (!events.length) return `<div class="empty">Nothing matches these filters.</div>`;
+  const today = localISO(); const nx = nextEvent();
+  const byDay = new Map();
+  events.forEach((e) => { if (!byDay.has(e.date)) byDay.set(e.date, []); byDay.get(e.date).push(e); });
+  const m = state.model;
+  return `<div class="timeline" ${scrollToday ? 'data-scroll-today' : ''}>${[...byDay].map(([date, list]) => {
+    const legs = [...new Set(list.map((e) => e.leg))].map((id) => m.legById[id]);
+    return `<section class="tl-day ${date === today ? 'today' : ''} ${date < today ? 'past' : ''}" data-date="${date}">
+      <h3 class="tl-date">${fmtDay(date)} <span class="leg-tag">${legs.map((l) => `${h(l.flag)} ${h(l.name)}`).join(' · ')}</span></h3>
+      <div class="tl-items">${list.map((e) => {
+        const l = m.legById[e.leg];
+        return `<div class="tl-item ${nx === e ? 'next' : ''}" style="--tint:${l.tint}">
+          <span class="tl-icon" aria-hidden="true">${e.icon}</span>
+          <span class="tl-time">${e.time ? `${h(e.time)}<small>${h(e.tz)}</small>` : '<span class="muted">—</span>'}</span>
+          <span class="tl-title">${h(e.title)}${e.sub ? `<small>${h(e.sub)}</small>` : ''}</span>
+          <span class="tl-meta">${e.ref ? refPill(e.ref) : ''}${dot(e.status)}<span class="sr-only">${STATUS_TEXT[e.status]}</span></span>
+        </div>`;
+      }).join('')}</div></section>`;
+  }).join('')}</div>`;
+}
+function filteredEvents(extra = {}) {
+  const f = { ...state.filters, ...extra };
+  return state.model.events.filter((e) => (!f.leg || e.leg === f.leg) && (!f.type || e.kind === f.type) && (!f.date || e.date === f.date));
+}
+
+function flightCard(f) {
+  const ap = state.trip.airports;
+  return `<article class="card">
+    ${statusBadge(f.status)}
+    <div class="small muted">${fmtDay(f.date)} · ${h(f.airline)} · ${h(f.number)}</div>
+    <div class="flight-route"><span>${h(f.from)}</span><span class="line"><span>✈︎</span></span>${f.via ? `<span class="via">via ${h(f.via)}</span><span class="line"></span>` : ''}<span>${h(f.to)}</span></div>
+    <div class="flight-times">
+      <div><b>${val(f.dep)}</b><small>${h(ap[f.from]?.name)} · ${h(f.depTz)}</small></div>
+      <div><b>${val(f.arr)}${f.arrDays ? ' <small>+1</small>' : ''}</b><small>${h(ap[f.to]?.name)} · ${h(f.arrTz)}</small></div>
+    </div>
+    <dl class="kv">
+      <dt>Ref</dt><dd>${f.ref ? refPill(f.ref) : '<span class="muted">Via agent</span>'}</dd>
+      <dt>Class</dt><dd>${val(f.class)}</dd>
+      ${f.seats ? `<dt>Seats</dt><dd>${h(f.seats)}</dd>` : ''}
+      <dt>Baggage</dt><dd>${val(f.baggage)}</dd>
+      ${f.checkin ? `<dt>Check-in</dt><dd>${h(f.checkin)}</dd>` : ''}
+    </dl>
+    ${f.notes ? `<p class="note">${md(f.notes)}</p>` : ''}
+  </article>`;
+}
+
+function stayCard(s, l) {
+  const n = nightsBetween(s.checkIn, s.checkOut);
+  const p = state.model.placeById[s.place];
+  const dir = p ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(s.name + ', ' + (s.location || ''))}` : null;
+  return `<article class="card stay" style="--tint:${l.tint}">
+    <div class="img">${s.image ? fileImg(s.image, s.name) : legScene(l, `st${sceneId++}`)}
+      ${s.image && s.credit ? `<span class="credit">Photo: ${h(s.credit)}</span>` : ''}
+      <div class="chips"><span class="chip">🌙 ${plural(n, 'night')}</span><span class="chip">📅 ${dateRange(s.checkIn, s.checkOut)}</span>${s.board ? `<span class="chip">🍽 ${h(s.board)}</span>` : ''}</div></div>
+    <div class="info">
+      ${statusBadge(s.status)}
+      <h3>${h(s.name)}</h3>
+      <p class="muted">${h(s.location)}</p>
+      <dl class="kv">
+        <dt>Dates</dt><dd>${fmtDay(s.checkIn)} → ${fmtDay(s.checkOut)}</dd>
+        <dt>Room</dt><dd>${val(s.room)}</dd>
+        <dt>Board</dt><dd>${val(s.board)}</dd>
+        <dt>Ref</dt><dd>${s.ref ? refPill(s.ref, s.refLabel) : '<span class="muted">Via agent</span>'}</dd>
+        <dt>Check-in</dt><dd>${val(s.checkInTime)}</dd>
+        <dt>Check-out</dt><dd>${val(s.checkOutTime)}</dd>
+      </dl>
+      ${s.includes?.length ? `<div class="includes">${s.includes.map((i) => `<span class="pill">${h(i)}</span>`).join('')}</div>` : ''}
+      ${s.notes ? `<p class="note">${md(s.notes)}</p>` : ''}
+      <div class="actions">
+        ${s.website ? `<a class="btn small secondary" href="${h(s.website)}" target="_blank" rel="noopener">Website</a>` : ''}
+        ${dir ? `<a class="btn small secondary" href="${dir}" target="_blank" rel="noopener">Directions</a>` : ''}
+        ${s.phone ? `<a class="btn small" href="tel:${h(s.phone.replace(/[^\d+]/g, ''))}">Call</a>` : ''}
+        ${s.email ? `<a class="btn small secondary" href="mailto:${h(s.email)}">Email</a>` : ''}
+      </div>
+    </div>
+  </article>`;
+}
+
+function transfersTable(list) {
+  if (!list.length) return `<div class="empty">No transfers on this leg.</div>`;
+  return `<div class="table-wrap stack-table"><table><thead><tr><th>Date</th><th>From → To</th><th>Provider</th><th>Type</th><th>Time</th><th>Driver</th><th></th></tr></thead><tbody>
+    ${list.map((t) => `<tr>
+      <td class="nowrap" data-l="Date">${fmtDay(t.date)}</td>
+      <td data-l="Route"><b style="font-weight:500">${h(t.from)} → ${h(t.to)}</b>${t.notes ? `<div class="small muted">${md(t.notes)}</div>` : ''}</td>
+      <td data-l="Provider">${val(t.provider)}</td><td data-l="Type">${val(t.type)}</td>
+      <td class="nowrap" data-l="Time">${t.time ? `${h(t.time)} ${h(t.tz)}` : tbc()}</td><td data-l="Driver">${val(t.driver)}</td>
+      <td>${dot(t.status)}<span class="sr-only">${STATUS_TEXT[t.status]}</span></td></tr>`).join('')}
+  </tbody></table></div>`;
+}
+
+function contactCard(c) {
+  return `<div class="contact">
+    <span class="small muted">${h(c.org)}${c.role ? ` · ${h(c.role)}` : ''}</span>
+    <b>${h(c.name)}</b>
+    ${(c.phone || []).map(telLink).join('<br>')}
+    ${c.email ? `<a href="mailto:${h(c.email)}">${h(c.email)}</a>` : ''}
+    ${c.url ? `<a href="${h(c.url)}" target="_blank" rel="noopener">${h(c.url.replace(/^https?:\/\//, ''))} ↗</a>` : ''}
+    ${!c.phone?.length && !c.email && !c.url ? tbc('Contact TBC') : ''}
+    ${c.notes ? `<span class="small muted">${h(c.notes)}</span>` : ''}
+  </div>`;
+}
+
+const DOC_STATUS = { ok: 'Ready', warn: 'Needs printing or checking', missing: 'Missing' };
+function docCard(d) {
+  const m = state.model;
+  const entry = d.file && state.manifest[d.file];
+  const kind = entry ? (entry.type === 'application/pdf' ? 'PDF' : 'IMG') : '—';
+  const who = { both: 'Fredi & Sophie', fredi: 'Fredi', sophie: 'Sophie' }[d.traveller] || d.traveller;
+  const leg = d.leg === 'all' ? 'Whole trip' : `${m.legById[d.leg]?.flag || ''} ${m.legById[d.leg]?.name || d.leg}`;
+  return `<article class="doc">
+    <div class="doc-head"><span class="doc-icon">${kind}</span><div><b>${h(d.title)}</b><span class="small muted">${h(who)} · ${h(leg)}</span></div></div>
+    <div class="small">${dot(d.status)} ${h(DOC_STATUS[d.status] || d.status)}${d.where ? ` <span class="muted">· ${h(d.where)}</span>` : ''}</div>
+    <div class="actions">${entry
+      ? `<button class="btn small" data-open="${h(d.file)}">Open</button><button class="btn small secondary" data-download="${h(d.file)}" data-name="${h(d.title)}">Download</button>`
+      : d.link ? `<a class="btn small secondary" href="${h(d.link)}" target="_blank" rel="noopener">Open private folder ↗</a>`
+        : '<span class="small muted">Not on the site yet</span>'}</div>
+  </article>`;
+}
+
+function photoStrip(list) {
+  if (!list.length) return '';
+  return `<div class="strip">${list.map((p) => `<figure data-photo="${h(p.file)}">${fileImg(p.file, p.alt || p.caption)}</figure>`).join('')}</div>`;
+}
+function albumButton(legId) {
+  const url = state.trip.albums?.[legId] || state.trip.albums?.all;
+  return url ? `<a class="btn" href="${h(url)}" target="_blank" rel="noopener">＋ Add photos</a>` : `<span class="btn disabled" aria-disabled="true">＋ Add photos</span> ${tbc('Shared album link TBC')}`;
+}
+
+function mapBlock(id, { legId = null, compact = false } = {}) {
+  return `<div class="map-shell ${compact ? 'compact' : ''}">
+    <div class="map" id="${id}" data-map data-leg="${legId || ''}" role="region" aria-label="Map of ${legId ? state.model.legById[legId].name : 'the trip'}"></div>
+    <div class="map-tools"><button type="button" class="btn small secondary" data-action="list-view" data-target="${id}">List view</button></div>
+    <div class="place-list" id="${id}-list" hidden>${placeList(legId)}</div>
+  </div>`;
+}
+function placeList(legId) {
+  const m = state.model;
+  return m.legs.filter((l) => !legId || l.id === legId).map((l) => `<div><h4><span class="dot" style="background:${l.tint}"></span>${h(l.flag)} ${h(l.name)} · ${h(l.dateLabel)}</h4><ul>
+    ${state.trip.places.filter((p) => p.leg === l.id).map((p) => `<li><span>${h(p.name)}<br><span class="small muted">${h(p.sub)}</span></span><a href="#/${l.id}" class="small">Open leg →</a></li>`).join('')}</ul></div>`).join('');
+}
+
+// ---------------------------------------------------------------- map (Leaflet)
+function greatCircle(a, b, n = 48) {
+  const rad = Math.PI / 180;
+  const [la1, lo1, la2, lo2] = [a[0] * rad, a[1] * rad, b[0] * rad, b[1] * rad];
+  const d = 2 * Math.asin(Math.sqrt(Math.sin((la2 - la1) / 2) ** 2 + Math.cos(la1) * Math.cos(la2) * Math.sin((lo2 - lo1) / 2) ** 2));
+  if (d === 0) return [a, b];
+  const pts = [];
+  for (let i = 0; i <= n; i++) {
+    const f = i / n; const A = Math.sin((1 - f) * d) / Math.sin(d); const B = Math.sin(f * d) / Math.sin(d);
+    const x = A * Math.cos(la1) * Math.cos(lo1) + B * Math.cos(la2) * Math.cos(lo2);
+    const y = A * Math.cos(la1) * Math.sin(lo1) + B * Math.cos(la2) * Math.sin(lo2);
+    const z = A * Math.sin(la1) + B * Math.sin(la2);
+    pts.push([Math.atan2(z, Math.sqrt(x * x + y * y)) / rad, Math.atan2(y, x) / rad]);
+  }
+  return pts;
+}
+
+function placePopup(p) {
+  const m = state.model; const l = m.legById[p.leg];
+  const stays = state.trip.stays.filter((s) => s.place === p.id);
+  const img = stays.find((s) => s.image)?.image || l.image;
+  return `<div class="popup" style="--tint:${l.tint}">
+    <div class="ph">${img ? fileImg(img, p.name) : legScene(l, `pp${sceneId++}`)}</div>
+    <span class="small muted">${h(l.flag)} ${h(l.name)}${p.approx ? ' · approximate location' : ''}</span>
+    <h4>${h(p.name)}</h4>
+    <span class="small">${h(p.sub)}</span>
+    ${stays.length ? `<span class="small">${stays.map((s) => `${dot(s.status)} ${dateRange(s.checkIn, s.checkOut)} · ${plural(nightsBetween(s.checkIn, s.checkOut), 'night')}`).join('<br>')}</span>` : ''}
+    <a class="btn small" href="#/${l.id}">Open leg →</a>
+  </div>`;
+}
+
+function mountMaps() {
+  state.maps.forEach((mp) => mp.remove());
+  state.maps = [];
+  document.querySelectorAll('[data-map]').forEach((el) => {
+    if (!window.L) { el.hidden = true; document.getElementById(el.id + '-list').hidden = false; return; }
+    const L = window.L; const m = state.model; const trip = state.trip;
+    const legId = el.dataset.leg || null;
+    const map = L.map(el, { scrollWheelZoom: false, worldCopyJump: false, zoomSnap: 0.25 });
+    state.maps.push(map);
+    const tiles = trip.map || {};
+    L.tileLayer(tiles.tiles || 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: tiles.attribution || '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+      subdomains: tiles.subdomains || 'abc', maxZoom: 18, referrerPolicy: 'origin',
+      className: tiles.soften === false ? '' : 'tiles-soft',
+    }).addTo(map);
+    const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#1F5BD6';
+    const active = currentLeg();
+
+    // flights
+    trip.flights.filter((f) => !legId || f.leg === legId).forEach((f) => {
+      const codes = [f.from, f.via, f.to].filter(Boolean);
+      for (let i = 0; i < codes.length - 1; i++) {
+        const a = trip.airports[codes[i]], b = trip.airports[codes[i + 1]];
+        const pts = greatCircle([a.lat, a.lng], [b.lat, b.lng]);
+        const tip = `${h(f.number)} · ${fmtShort(f.date)}${f.dep ? ` · ${h(f.dep)} ${h(f.depTz)}` : ''}<br>${h(codes[i])} → ${h(codes[i + 1])}`;
+        L.polyline(pts, { color: accent, weight: 1.5, dashArray: '4 6', opacity: 0.9 }).bindTooltip(tip, { sticky: true }).addTo(map);
+        L.marker(pts[Math.floor(pts.length / 2)], { icon: L.divIcon({ className: '', html: '<span class="plane">✈️</span>', iconSize: [14, 14], iconAnchor: [7, 7] }), keyboard: false })
+          .bindTooltip(tip).addTo(map);
+      }
+    });
+    // roads
+    (trip.roads || []).filter((r) => !legId || r.leg === legId).forEach((r) => {
+      const a = m.placeById[r.from], b = m.placeById[r.to];
+      L.polyline([[a.lat, a.lng], [b.lat, b.lng]], { color: m.legById[r.leg].tint, weight: 2, opacity: 0.85 }).addTo(map);
+    });
+    // pins
+    const places = trip.places.filter((p) => !legId || p.leg === legId);
+    places.forEach((p) => {
+      const l = m.legById[p.leg];
+      const icon = L.divIcon({ className: '', html: `<div class="pin ${active && active.id === l.id ? 'active' : ''}" style="--tint:${l.tint}"></div>`, iconSize: [22, 22], iconAnchor: [11, 11], popupAnchor: [0, -10] });
+      L.marker([p.lat, p.lng], { icon, title: p.name, alt: p.name, riseOnHover: true }).bindTooltip(h(p.name), { direction: 'top', offset: [0, -10] })
+        .bindPopup(placePopup(p), { maxWidth: 260, minWidth: 240 }).addTo(map);
+    });
+    // leg labels (home map): click to zoom in on that leg
+    if (!legId) {
+      m.legs.forEach((l) => {
+        const ps = trip.places.filter((p) => p.leg === l.id);
+        const lat = Math.min(...ps.map((p) => p.lat)) - 1.2; const lng = ps.reduce((s, p) => s + p.lng, 0) / ps.length;
+        L.marker([lat, lng], { icon: L.divIcon({ className: '', html: `<span class="map-label">${h(l.flag)} ${h(l.name)}</span>`, iconSize: null, iconAnchor: [40, 0] }), title: `Zoom to ${l.name}` })
+          .on('click', () => map.flyToBounds(L.latLngBounds(ps.map((p) => [p.lat, p.lng])).pad(0.6), { maxZoom: 9, duration: 0.8 })).addTo(map);
+      });
+      const ctl = L.control({ position: 'topright' });
+      ctl.onAdd = () => { const d = L.DomUtil.create('div', 'map-label'); d.innerHTML = '↑ Berlin · Doha · Amsterdam'; return d; };
+      ctl.addTo(map);
+    }
+    map.fitBounds(L.latLngBounds(places.map((p) => [p.lat, p.lng])).pad(legId ? 0.35 : 0.12), { maxZoom: 9 });
+    map.on('popupopen', (e) => hydrateFiles(e.popup.getElement()));
+  });
+}
+
+// ---------------------------------------------------------------- pages
+function pageHome() {
+  const t = state.trip; const m = state.model;
+  const couple = t.photos.filter((p) => p.leg === 'couple');
+  const nextLeg = currentLeg() || m.legs[0];
+  const flags = m.legs.map((l) => l.flag).join(' ');
+  const heroImgs = m.legs.filter((l) => l.image);
+  return nav('', true) + `
+  <section class="hero">
+    <div class="hero-bg">${heroImgs.length ? heroImgs.map((l, i) => `<div class="fade ${i === 0 ? 'on' : ''}">${fileImg(l.image, l.name)}</div>`).join('') : scene('hero', 'hero')}</div>
+    <div class="wrap hero-content">
+      <h1 class="hero-word">${h(t.trip.title)}</h1>
+      <p class="hero-sub">${h(t.trip.travellers.join(' & '))} · ${m.legs.filter((l) => l.id !== 'johannesburg').map((l) => h(l.name)).join(' · ')} · ${h(t.trip.dateLabel)}</p>
+      ${factsStrip([
+        ['Countries', `${flags}`],
+        ['Dates', `${fmtShort(t.trip.start)} – ${fmtShort(t.trip.end)}`],
+        ['Nights', `${m.totalNights}`],
+        ['Next up', h(nextUp())],
+      ], '<a class="btn white facts-btn" href="#/today">Open itinerary</a>')}
+    </div>
+  </section>
+
+  <section class="section"><div class="wrap">
+    <div class="pills"><span class="pill">💍 ${h(t.trip.married)}</span><span class="pill">🌍 ${m.totalNights} nights · ${m.legs.length - 1} legs + Joburg stopovers</span></div>
+    <div class="headline-wrap" style="margin-top:22px">
+      <h2 class="headline">${h(t.trip.travellers.join(' & '))} means <span class="l2">Going Places</span></h2>
+      ${flightPathSVG()}
+    </div>
+    <div class="couple">
+      <div class="couple-text">${sectionChip('01', 'Their Story')}<p>${h(t.trip.story)}</p><div><a class="btn" href="#/map">See the map</a></div></div>
+      <div class="stagger">
+        <div class="col">${couple[0] ? `<figure class="photo-card tall reveal-up" data-photo="${h(couple[0].file)}" style="margin:0">${fileImg(couple[0].file, couple[0].alt)}<span class="chip cap">${h(couple[0].caption)}</span></figure>` : ''}</div>
+        <div class="col">
+          ${couple[1] ? `<figure class="photo-card short reveal-up" data-photo="${h(couple[1].file)}" style="margin:0">${fileImg(couple[1].file, couple[1].alt)}<span class="chip cap">${h(couple[1].caption)}</span></figure>` : ''}
+          <a class="photo-card wide reveal-up" href="#/${nextLeg.id}" style="--tint:${nextLeg.tint}">${legVisual(nextLeg)}<span class="chip cap">Next: ${h(nextLeg.heroWord)} →</span></a>
+        </div>
+      </div>
+    </div>
+  </div></section>
+
+  <section class="section" id="map"><div class="wrap">
+    ${sectionChip('02', 'The Map')}
+    <div class="sec-head"><h2 class="headline">Where <span class="l2">we're going</span></h2><p>Tap a pin for the stay and dates, or a country label to zoom in. Dashed lines are flights.</p></div>
+    ${mapBlock('map-home')}
+  </div></section>
+
+  <section class="section" id="legs"><div class="wrap">
+    ${sectionChip('03', 'The Legs')}
+    <div class="sec-head"><h2 class="headline">Pick the Leg</h2><p>Tap a leg for flights, stays, transfers and what to pack.</p></div>
+    ${filterBar('home')}
+    <div class="leg-cards" style="margin-top:20px">${m.legs.map(legCard).join('')}</div>
+  </div></section>
+
+  <section class="section" id="timeline"><div class="wrap">
+    <div class="sec-head"><h2 class="headline">The Trip, <span class="l2">day by day</span></h2><p>Times are local, with the time zone underneath.</p></div>
+    <div data-timeline="home">${timeline(filteredEvents())}</div>
+  </div></section>
+
+  <section class="section"><div class="wrap teasers">
+    <a class="teaser" href="#/documents"><span class="big">📄</span>${sectionChip('04', 'Documents')}<h3>Key documents</h3><p class="muted">${t.documents.length} items · visas, tickets, insurance</p></a>
+    <a class="teaser dark" href="#/photos"><span class="big">📷</span><span class="section-chip" style="background:#222;border-color:#333"><b style="background:#fff;color:#111">05</b>Photos</span><h3>Your photos</h3><p class="muted">Add yours from your phone</p></a>
+  </div></section>
+  ` + footer();
+}
+
+function flightPathSVG() {
+  const pts = [[10, 50, 'Berlin'], [190, 22, 'Entebbe'], [380, 48, 'Joburg'], [560, 26, 'Vilanculos'], [740, 40, 'Arusha']];
+  const d = 'M10 50 Q100 10 190 22 Q285 34 380 48 Q470 62 560 26 Q650 -4 740 40';
+  return `<svg class="flightpath" viewBox="0 -10 760 80" aria-hidden="true">
+    <defs><mask id="fp-mask"><path d="${d}" pathLength="1000" class="reveal"/></mask></defs>
+    <path d="${d}" class="route" mask="url(#fp-mask)"/>
+    ${pts.slice(0, -1).map(([x, y, n], i) => `<circle cx="${x}" cy="${y}" r="3.5" class="stop"/><text x="${x}" y="${i % 2 ? y - 9 : y + 17}" text-anchor="middle">${n}</text>`).join('')}
+    <circle cx="740" cy="40" r="11" class="end-ring"/><circle cx="740" cy="40" r="5.5" class="end"/><text x="740" y="64" text-anchor="middle">Arusha</text>
+  </svg>`;
+}
+
+function pageToday() {
+  return nav('today') + `<main class="wrap">
+    <div class="page-head"><h1 class="hero-word">Itinerary</h1><p>Every flight, check-in, transfer and activity in order. Times are local. During the trip this page opens at today.</p>
+      <div class="actions"><a class="btn secondary" href="#/print">🖨 Print</a></div></div>
+    ${filterBar('today')}
+    <div style="margin-top:24px" data-timeline="today">${timeline(filteredEvents(), { scrollToday: true })}</div>
+  </main>` + footer();
+}
+
+function pageMap() {
+  return nav('map') + `<main class="wrap">
+    <div class="page-head"><h1 class="hero-word">Map</h1><p>Tap a pin for the stay, or a country label to zoom in. Dashed lines are flights, solid lines are road transfers. Locations of camps are approximate.</p></div>
+    ${mapBlock('map-full')}
+    <div class="leg-cards" style="margin-top:24px">${state.model.legs.map(legCard).join('')}</div>
+  </main>` + footer();
+}
+
+function pageLeg(id) {
+  const t = state.trip; const m = state.model; const l = m.legById[id];
+  const idx = m.legs.indexOf(l); const prev = m.legs[idx - 1]; const next = m.legs[idx + 1];
+  const flights = t.flights.filter((f) => f.leg === id);
+  const stays = t.stays.filter((s) => s.leg === id);
+  const transfers = t.transfers.filter((x) => x.leg === id);
+  const acts = t.activities.filter((a) => a.leg === id);
+  const contacts = t.contacts.filter((c) => c.leg === id);
+  const docs = t.documents.filter((d) => d.leg === id);
+  const photos = t.photos.filter((p) => p.leg === id);
+  const sec = (sid, title, body, small = '') => `<section class="leg-sec" id="${sid}"><div class="tint-line"></div><h2 class="h2">${title}${small ? `<small>${small}</small>` : ''}</h2>${body}</section>`;
+  const uniqueStays = new Set(stays.map((s) => s.name)).size;
+  return nav(id, true) + `<div style="--tint:${l.tint}">
+  <section class="hero leg">
+    <div class="hero-bg">${l.image ? fileImg(l.image, l.name) : legScene(l, 'legHero')}</div>
+    <div class="wrap hero-content">
+      <p class="hero-sub" style="margin:0 0 10px">${h(l.flag)} ${h(l.name)} · ${h(l.dateLabel)}</p>
+      <h1 class="hero-word">${h(l.heroWord)}</h1>
+      ${factsStrip([
+        ['Nights', String(l.nights)],
+        ['Stays', String(uniqueStays)],
+        ['Flights', String(flights.length)],
+        ['Status', `${dot(l.status)} ${h(l.badge)}`],
+      ], '<button class="btn white facts-btn" data-scroll="days">Day by day</button>')}
+    </div>
+  </section>
+  <main class="wrap">
+    <section class="leg-sec glance">
+      <div class="stack"><div class="tint-line"></div><div class="pills">${l.pills.map((p) => `<span class="pill">${h(p)}</span>`).join('')}</div><p>${h(l.intro)}</p></div>
+      <div class="stack">
+        ${l.warnings?.length ? `<div class="box danger"><h4>⚠️ Watch out</h4><ul>${l.warnings.map((w) => `<li>${md(w)}</li>`).join('')}</ul></div>` : ''}
+        ${l.todo?.length ? `<div class="box warn"><h4>Still being sorted</h4><ul>${l.todo.map((w) => `<li>${md(w)}</li>`).join('')}</ul></div>` : `<div class="box" style="background:#EEF6F0;border:1px solid #CFE6D7"><h4>${dot('ok')} Everything on this leg is booked</h4></div>`}
+      </div>
+    </section>
+    ${sec('leg-map', 'Map', mapBlock('map-leg', { legId: id, compact: true }))}
+    ${sec('days', 'Day by day', timeline(m.events.filter((e) => e.leg === id), { scrollToday: false }))}
+    ${flights.length ? sec('flights', 'Flights', `<div class="cards">${flights.map(flightCard).join('')}</div>`, plural(flights.length, 'flight')) : ''}
+    ${sec('stays', 'Stays', `<div class="stays">${stays.map((s) => stayCard(s, l)).join('')}</div>`, `${plural(l.nights, 'night')}`)}
+    ${sec('transfers', 'Transfers', transfersTable(transfers))}
+    ${acts.length ? sec('activities', 'Activities', `<div class="cards">${acts.map((a) => `<article class="card">${statusBadge(a.status)}<span class="small muted">${a.date ? fmtDay(a.date) : 'During the stay'}</span><h3 style="font-size:22px;letter-spacing:-.02em;padding-right:100px">${h(a.title)}</h3>${a.notes ? `<p class="muted">${md(a.notes)}</p>` : ''}${a.bring?.length ? `<div><span class="small muted">Bring</span><div class="includes" style="margin-top:6px">${a.bring.map((b) => `<span class="pill">${h(b)}</span>`).join('')}</div></div>` : ''}</article>`).join('')}</div>`) : ''}
+    ${sec('pack', 'Pack &amp; know', `<ul class="list">${l.pack.map((p) => `<li><span>${md(p)}</span></li>`).join('')}</ul>`)}
+    ${sec('contacts', 'Contacts', `<div class="contact-grid">${contacts.map(contactCard).join('')}</div>`)}
+    ${sec('docs', 'Documents', docs.length ? `<div class="doc-grid">${docs.map(docCard).join('')}</div>` : '<div class="empty">No documents specific to this leg. See <a href="#/documents">all documents</a>.</div>')}
+    ${sec('photos', 'Photos', `${photos.length ? photoStrip(photos) : '<div class="empty">No photos yet.</div>'}<div style="margin-top:16px">${albumButton(id)}</div>`)}
+    <div class="leg-nav">${prev ? `<a class="btn secondary" href="#/${prev.id}">← ${h(prev.name)}</a>` : ''}<span style="flex:1"></span>${next ? `<a class="btn secondary" href="#/${next.id}">${h(next.name)} →</a>` : ''}</div>
+  </main></div>` + footer();
+}
+
+function pageDocuments() {
+  const t = state.trip; const m = state.model; const f = state.docFilter;
+  const list = t.documents.filter((d) => (f.traveller === 'all' || d.traveller === f.traveller) && (f.leg === 'all' || d.leg === f.leg));
+  const btn = (group, v, label) => `<button type="button" data-docfilter="${group}" data-value="${v}" aria-pressed="${f[group] === v}">${label}</button>`;
+  return nav('documents') + `<main class="wrap">
+    <div class="page-head"><h1 class="hero-word">Key Documents</h1>
+      <p>Visas, tickets, vouchers and insurance in one place. Passport scans are deliberately kept off this site.</p>
+      <div class="actions"><a class="btn" href="#/print">🖨 Print pack</a><button class="btn secondary" data-action="save-offline">⬇︎ Save all to this phone</button></div></div>
+    <div class="chipbar">${btn('traveller', 'all', 'Everyone')}${btn('traveller', 'fredi', 'Fredi')}${btn('traveller', 'sophie', 'Sophie')}${btn('traveller', 'both', 'Both')}</div>
+    <div class="chipbar">${btn('leg', 'all', 'All legs')}${m.legs.map((l) => btn('leg', l.id, `${l.flag} ${l.name}`)).join('')}</div>
+    <div class="doc-grid" style="margin-top:16px">${list.length ? list.map(docCard).join('') : '<div class="empty">Nothing matches.</div>'}</div>
+    ${t.openItems?.length ? `<div class="box warn" style="margin-top:28px"><h4>Still to sort before you go</h4><ul>${t.openItems.map((o) => `<li>${md(o)}</li>`).join('')}</ul></div>` : ''}
+  </main>` + footer();
+}
+
+function pagePhotos() {
+  const t = state.trip; const m = state.model; const sel = state.photoLeg;
+  const list = t.photos.filter((p) => sel === 'all' || p.leg === sel);
+  const btn = (v, label) => `<button type="button" data-photoleg="${v}" aria-pressed="${sel === v}">${label}</button>`;
+  return nav('photos') + `<main class="wrap">
+    <div class="page-head"><h1 class="hero-word">Your Photos</h1>
+      <p>Add photos to the shared album from your phone. Jadon adds favourites here, and they're saved to your phone for offline viewing.</p>
+      <div class="actions">${albumButton(sel === 'all' || sel === 'couple' ? 'all' : sel)}</div></div>
+    <div class="chipbar">${btn('all', 'All')}${btn('couple', '💍 Wedding')}${m.legs.map((l) => btn(l.id, `${l.flag} ${l.name}`)).join('')}</div>
+    ${list.length ? `<div class="masonry" style="margin-top:16px">${list.map((p) => `<figure data-photo="${h(p.file)}">${fileImg(p.file, p.alt || p.caption)}${p.caption ? `<figcaption class="chip">${h(p.caption)}</figcaption>` : ''}</figure>`).join('')}</div>` : '<div class="empty" style="margin-top:16px">No photos here yet.</div>'}
+  </main>` + footer();
+}
+
+function pageContacts() {
+  const t = state.trip; const m = state.model;
+  const group = (title, list) => (list.length ? `<section class="leg-sec"><h2 class="h2" style="margin-bottom:18px">${title}</h2><div class="contact-grid">${list.map(contactCard).join('')}</div></section>` : '');
+  return nav('contacts') + `<main class="wrap">
+    <div class="page-head"><h1 class="hero-word">Contacts</h1><p>Emergency numbers, agents and hotels. Tap a number to call.</p></div>
+    ${group('Emergency, insurance &amp; embassies', t.contacts.filter((c) => c.leg === 'all'))}
+    ${m.legs.map((l) => group(`${h(l.flag)} ${h(l.name)}`, t.contacts.filter((c) => c.leg === l.id))).join('')}
+    <section class="leg-sec"><h2 class="h2" style="margin-bottom:18px">This site</h2><div class="contact-grid">${contactCard({ name: t.meta.maintainer.name, org: 'Keeps this site up to date', phone: t.meta.maintainer.phone ? [t.meta.maintainer.phone] : [], email: t.meta.maintainer.email || null })}</div></section>
+  </main>` + footer();
+}
+
+function pagePrint() {
+  const t = state.trip; const m = state.model;
+  const legName = (id) => m.legById[id]?.name || '';
+  const r = (v) => (v ? `<code>${h(v)}</code>` : '—');
+  return nav('print') + `<main class="wrap print-page">
+    <div class="no-print" style="display:flex;gap:8px;margin-bottom:20px"><button class="btn" data-action="print">🖨 Print</button><a class="btn secondary" href="#/documents">← Documents</a></div>
+    <h1>${h(t.trip.travellers.join(' & '))} · ${h(t.trip.title)}</h1><p class="muted">${h(t.trip.dateLabel)} · printed ${h(localISO())} · data updated ${h(t.meta.updated)}</p>
+    <h2>Flights</h2><div class="table-wrap"><table><thead><tr><th>Date</th><th>Route</th><th>Flight</th><th>Dep</th><th>Arr</th><th>Ref</th><th>Baggage</th></tr></thead><tbody>
+      ${t.flights.map((f) => `<tr><td class="nowrap">${fmtDay(f.date)}</td><td>${[f.from, f.via, f.to].filter(Boolean).join(' → ')}</td><td>${h(f.airline)} ${h(f.number)}</td><td class="nowrap">${f.dep ? `${h(f.dep)} ${h(f.depTz)}` : 'TBC'}</td><td class="nowrap">${f.arr ? `${h(f.arr)}${f.arrDays ? '+1' : ''} ${h(f.arrTz)}` : 'TBC'}</td><td>${r(f.ref)}</td><td>${h(f.baggage || '')}</td></tr>`).join('')}
+    </tbody></table></div>
+    <h2>Stays</h2><div class="table-wrap"><table><thead><tr><th>Dates</th><th>Leg</th><th>Property</th><th>Room · board</th><th>Ref</th><th>Phone</th></tr></thead><tbody>
+      ${t.stays.map((s) => `<tr><td class="nowrap">${fmtShort(s.checkIn)} → ${fmtShort(s.checkOut)}</td><td>${h(legName(s.leg))}</td><td>${h(s.name)}</td><td>${h([s.room, s.board].filter(Boolean).join(' · '))}</td><td>${r(s.ref)}</td><td class="nowrap">${h(s.phone || '')}</td></tr>`).join('')}
+    </tbody></table></div>
+    <h2>Transfers</h2><div class="table-wrap"><table><thead><tr><th>Date</th><th>From → To</th><th>Provider</th><th>Time</th></tr></thead><tbody>
+      ${t.transfers.map((x) => `<tr><td class="nowrap">${fmtDay(x.date)}</td><td>${h(x.from)} → ${h(x.to)}</td><td>${h(x.provider || 'TBC')}</td><td>${h(x.time || 'TBC')}</td></tr>`).join('')}
+    </tbody></table></div>
+    <h2>Contacts</h2><div class="table-wrap"><table><tbody>
+      ${t.contacts.filter((c) => c.phone?.length || c.email).map((c) => `<tr><td>${h(c.name)}</td><td>${h(c.org)}</td><td class="nowrap">${h((c.phone || []).join(' / '))}</td><td>${h(c.email || '')}</td></tr>`).join('')}
+    </tbody></table></div>
+    <h2>Documents to carry</h2><div class="table-wrap"><table><tbody>
+      ${t.documents.map((d) => `<tr><td>☐</td><td>${h(d.title)}</td><td>${h(d.traveller)}</td><td>${h(DOC_STATUS[d.status])}</td></tr>`).join('')}
+    </tbody></table></div>
+  </main>`;
+}
+
+// ---------------------------------------------------------------- lock / errors
+function lockScreen(msg = '') {
+  app.innerHTML = `<main class="lock"><div class="scene">${scene('hero', 'lock')}</div><div class="lock-card">
+    <h1>F&amp;S</h1><p>Private trip site. Enter the passphrase Jadon gave you.</p>
+    <form class="lock-form" id="unlock">
+      <label class="sr-only" for="pass">Passphrase</label>
+      <input id="pass" type="password" autocomplete="current-password" placeholder="Passphrase" required autofocus>
+      <button class="btn white" type="submit">Open</button>
+      <label><input type="checkbox" id="remember" checked> Remember on this device (works offline)</label>
+    </form>
+    <p class="lock-error" role="alert">${h(msg)}</p>
+  </div></main>`;
+  document.getElementById('unlock').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = e.target.querySelector('button'); btn.disabled = true; btn.textContent = 'Opening…';
+    try {
+      const raw = await deriveRaw(document.getElementById('pass').value, state.bundle.kdf);
+      const key = await importKey(raw);
+      const data = await openBundle(state.bundle, key);
+      if (document.getElementById('remember').checked) localStorage.setItem(KEY_STORE, JSON.stringify({ salt: state.bundle.kdf.salt, k: toB64(raw) }));
+      start(key, data);
+    } catch {
+      lockScreen('That passphrase didn\'t work. Check spelling and capitals.');
+    }
+  });
+}
+
+function notBuilt() {
+  app.innerHTML = `<main class="wrap page-head"><h1 class="hero-word">Not built yet</h1><p>There's no <code>data/bundle.json</code>. Run <code>node tools/build.mjs</code>, then push <code>docs/</code>. See the README.</p></main>`;
+}
+
+// ---------------------------------------------------------------- router & events
+const ROUTES = { '': pageHome, today: pageToday, map: pageMap, documents: pageDocuments, photos: pagePhotos, contacts: pageContacts, print: pagePrint };
+
+function render() {
+  const route = location.hash.replace(/^#\/?/, '').split('?')[0];
+  const legIds = state.model.legs.map((l) => l.id);
+  const page = ROUTES[route] || (legIds.includes(route) ? () => pageLeg(route) : pageHome);
+  state.maps.forEach((mp) => mp.remove()); state.maps = [];
+  sceneId = 0;
+  app.innerHTML = page() + `<span class="badge offline" id="offline">${dot('warn')} <span></span></span><div class="toast" id="toast" role="status"></div>`;
+  document.body.classList.toggle('hide-refs', prefs.hideRefs);
+  document.title = `F&S · ${route ? (state.model.legById[route]?.name || route[0].toUpperCase() + route.slice(1)) : 'Honeymoon'}`;
+  hydrateFiles();
+  clearInterval(render.fade);
+  const fades = document.querySelectorAll('.hero-bg .fade');
+  if (fades.length > 1 && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    let i = 0;
+    render.fade = setInterval(() => { fades[i].classList.remove('on'); i = (i + 1) % fades.length; fades[i].classList.add('on'); }, 6000);
+  }
+  mountMaps();
+  onScrollNav();
+  observeReveal();
+  updateOffline();
+  const tl = document.querySelector('[data-scroll-today]');
+  const today = localISO();
+  if (tl && today >= state.trip.trip.start && today <= state.trip.trip.end) {
+    const day = [...tl.querySelectorAll('.tl-day')].find((d) => d.dataset.date >= today);
+    if (day) { day.scrollIntoView({ block: 'start' }); window.scrollBy(0, -80); return; }
+  }
+  window.scrollTo(0, 0);
+}
+
+function onScrollNav() {
+  const n = document.getElementById('nav');
+  if (!n || !n.classList.contains('over')) return;
+  n.style.position = 'fixed';
+  const set = () => {
+    const solid = window.scrollY > window.innerHeight * 0.5;
+    n.style.background = solid ? 'rgba(250,250,247,.9)' : '';
+    n.style.color = solid ? 'var(--ink)' : '';
+    n.style.backdropFilter = n.style.webkitBackdropFilter = solid ? 'blur(12px)' : '';
+    n.style.borderBottom = solid ? '1px solid var(--line)' : '';
+  };
+  set();
+  window.onscroll = set;
+}
+
+let revealObs;
+function observeReveal() {
+  revealObs?.disconnect();
+  revealObs = new IntersectionObserver((es) => es.forEach((e) => { if (e.isIntersecting) { e.target.classList.add('in'); revealObs.unobserve(e.target); } }), { threshold: 0.1 });
+  document.querySelectorAll('.reveal-up').forEach((el) => revealObs.observe(el));
+}
+
+function toast(msg) {
+  const t = document.getElementById('toast'); if (!t) return;
+  t.textContent = msg; t.classList.add('show');
+  clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 1800);
+}
+
+function updateOffline() {
+  const el = document.getElementById('offline'); if (!el) return;
+  const last = localStorage.getItem(SYNC);
+  el.querySelector('span:last-child').textContent = `Offline${last ? ` · last synced ${new Date(last).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}` : ''}`;
+  el.classList.toggle('show', !navigator.onLine);
+}
+
+async function openFile(path, download, name) {
+  try {
+    const u = await fileURL(path);
+    const a = document.createElement('a'); a.href = u;
+    if (download) { const ext = (state.manifest[path].type.split('/')[1] || 'bin').replace('jpeg', 'jpg'); a.download = `${name || 'document'}.${ext}`; } else a.target = '_blank';
+    document.body.appendChild(a); a.click(); a.remove();
+  } catch { toast('Couldn\'t load that file. Are you offline?'); }
+}
+
+function lightbox(path) {
+  const t = state.trip; const sel = state.photoLeg;
+  let list = t.photos;
+  const route = location.hash.replace(/^#\/?/, '');
+  if (route === 'photos' && sel !== 'all') list = list.filter((p) => p.leg === sel);
+  else if (state.model.legById[route]) list = list.filter((p) => p.leg === route);
+  else if (!route) list = list.filter((p) => p.leg === 'couple');
+  let i = Math.max(0, list.findIndex((p) => p.file === path));
+  const box = document.createElement('div'); box.className = 'lightbox'; box.setAttribute('role', 'dialog'); box.setAttribute('aria-label', 'Photo');
+  const draw = async () => {
+    const p = list[i];
+    box.innerHTML = `<div class="bar"><span class="small">${h(p.caption || '')} <span style="opacity:.6">${i + 1} / ${list.length}</span></span><span style="display:flex;gap:8px"><a data-lb="dl" href="#" download="${h((p.caption || 'photo').replace(/\W+/g, '-'))}.jpg">Download</a><button data-lb="close" aria-label="Close">✕</button></span></div>
+      <div class="stage"><img alt="${h(p.alt || p.caption || '')}"></div>
+      <div class="bar"><button data-lb="prev" ${list.length < 2 ? 'hidden' : ''}>← Prev</button><button data-lb="next" ${list.length < 2 ? 'hidden' : ''}>Next →</button></div>`;
+    const u = await fileURL(p.file); box.querySelector('img').src = u; box.querySelector('[data-lb=dl]').href = u;
+  };
+  const go = (d) => { i = (i + d + list.length) % list.length; draw(); };
+  const close = () => { box.remove(); document.removeEventListener('keydown', key); };
+  const key = (e) => { if (e.key === 'Escape') close(); if (e.key === 'ArrowRight') go(1); if (e.key === 'ArrowLeft') go(-1); };
+  box.addEventListener('click', (e) => { const a = e.target.closest('[data-lb]')?.dataset.lb; if (a === 'close') close(); if (a === 'prev') go(-1); if (a === 'next') go(1); });
+  let x0 = null;
+  box.addEventListener('touchstart', (e) => { x0 = e.touches[0].clientX; }, { passive: true });
+  box.addEventListener('touchend', (e) => { if (x0 === null) return; const dx = e.changedTouches[0].clientX - x0; if (Math.abs(dx) > 50) go(dx < 0 ? 1 : -1); x0 = null; });
+  document.addEventListener('keydown', key);
+  document.body.appendChild(box); draw();
+}
+
+document.addEventListener('click', async (e) => {
+  const c = e.target.closest('[data-copy]');
+  if (c) { e.preventDefault(); try { await navigator.clipboard.writeText(c.dataset.copy); toast(`Copied ${c.dataset.copy}`); } catch { toast(c.dataset.copy); } return; }
+  const a = e.target.closest('[data-action]')?.dataset.action;
+  if (a === 'hide-refs') { prefs.hideRefs = !prefs.hideRefs; savePrefs(); document.body.classList.toggle('hide-refs', prefs.hideRefs); const b = e.target.closest('button'); b.textContent = prefs.hideRefs ? '🙈' : '👁'; b.setAttribute('aria-pressed', prefs.hideRefs); toast(prefs.hideRefs ? 'Booking refs hidden' : 'Booking refs shown'); return; }
+  if (a === 'menu') { document.getElementById('menu').classList.add('open'); return; }
+  if (a === 'menu-close') { document.getElementById('menu').classList.remove('open'); return; }
+  if (a === 'lock') { localStorage.removeItem(KEY_STORE); state.urls.forEach(async (p) => { try { URL.revokeObjectURL(await p); } catch {} }); state.urls.clear(); location.hash = ''; lockScreen(); return; }
+  if (a === 'print') { window.print(); return; }
+  if (a === 'list-view') {
+    const id = e.target.closest('[data-target]').dataset.target; const map = document.getElementById(id); const list = document.getElementById(id + '-list');
+    const showList = list.hidden;
+    list.hidden = !showList;
+    map.hidden = showList || !window.L;
+    e.target.textContent = showList ? 'Map view' : 'List view';
+    if (!showList) state.maps.forEach((m) => m.invalidateSize());
+    return;
+  }
+  if (a === 'save-offline') {
+    const paths = Object.keys(state.manifest); let done = 0; const b = e.target.closest('button');
+    for (const p of paths) { try { await fileURL(p); done++; b.textContent = `Saving ${done}/${paths.length}…`; } catch {} }
+    b.textContent = `✓ ${done} files saved on this phone`; return;
+  }
+  const sc = e.target.closest('[data-scroll]');
+  if (sc) { document.getElementById(sc.dataset.scroll)?.scrollIntoView({ behavior: 'smooth' }); return; }
+  const op = e.target.closest('[data-open]'); if (op) { openFile(op.dataset.open, false); return; }
+  const dl = e.target.closest('[data-download]'); if (dl) { openFile(dl.dataset.download, true, dl.dataset.name); return; }
+  const ph = e.target.closest('[data-photo]'); if (ph) { lightbox(ph.dataset.photo); return; }
+  const df = e.target.closest('[data-docfilter]'); if (df) { state.docFilter[df.dataset.docfilter] = df.dataset.value; const y = window.scrollY; render(); window.scrollTo(0, y); return; }
+  const pl = e.target.closest('[data-photoleg]'); if (pl) { state.photoLeg = pl.dataset.photoleg; const y = window.scrollY; render(); window.scrollTo(0, y); return; }
+  if (e.target.closest('.menu nav a')) document.getElementById('menu')?.classList.remove('open');
+});
+
+document.addEventListener('submit', (e) => {
+  const f = e.target.closest('[data-filter]'); if (!f) return;
+  e.preventDefault();
+  const fd = new FormData(f);
+  state.filters = { leg: fd.get('leg') ?? state.filters.leg, type: fd.get('type') || '', date: fd.get('date') || '' };
+  const box = document.querySelector(`[data-timeline="${f.dataset.filter}"]`);
+  box.innerHTML = timeline(filteredEvents());
+  if (f.dataset.filter === 'home') document.getElementById('timeline').scrollIntoView({ behavior: 'smooth' });
+});
+
+window.addEventListener('hashchange', () => state.model && render());
+window.addEventListener('online', () => { updateOffline(); refresh(); });
+window.addEventListener('offline', updateOffline);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && state.model) refresh(); });
+
+// ---------------------------------------------------------------- boot
+function start(key, data) {
+  state.key = key; state.trip = data.trip; state.manifest = data.manifest || {};
+  state.model = buildModel(data.trip);
+  if (navigator.onLine) localStorage.setItem(SYNC, new Date().toISOString());
+  render();
+}
+
+async function fetchBundle() {
+  const res = await fetch('data/bundle.json', { cache: 'no-cache' });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error('bundle ' + res.status);
+  return res.json();
+}
+
+async function refresh() {
+  try {
+    const b = await fetchBundle();
+    if (!b || !state.key || b.ct === state.bundle?.ct) return;
+    const data = await openBundle(b, state.key);
+    state.bundle = b;
+    const y = window.scrollY; start(state.key, data); window.scrollTo(0, y);
+    toast('Updated with the latest trip details');
+  } catch { /* offline or passphrase changed: keep what we have */ }
+}
+
+async function boot() {
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  if (!window.crypto?.subtle) { app.innerHTML = '<main class="wrap page-head"><h1 class="hero-word">Use https</h1><p>This site must be opened over https (or on localhost) so it can decrypt.</p></main>'; return; }
+  try { state.bundle = await fetchBundle(); } catch { state.bundle = null; }
+  if (!state.bundle) { notBuilt(); return; }
+  const saved = JSON.parse(localStorage.getItem(KEY_STORE) || 'null');
+  if (saved && saved.salt === state.bundle.kdf.salt) {
+    try {
+      const key = await importKey(b64(saved.k));
+      start(key, await openBundle(state.bundle, key));
+      return;
+    } catch { localStorage.removeItem(KEY_STORE); }
+  }
+  lockScreen(saved ? 'The passphrase has changed. Please enter the new one.' : '');
+}
+
+boot();

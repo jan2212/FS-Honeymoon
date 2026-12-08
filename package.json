@@ -1,0 +1,12 @@
+{
+  "name": "fs-honeymoon",
+  "private": true,
+  "description": "Private, encrypted trip website for Fredi & Sophie's honeymoon",
+  "type": "module",
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "build": "node tools/build.mjs",
+    "rotate": "node tools/build.mjs --rotate",
+    "serve": "node tools/serve.mjs"
+  }
+}
