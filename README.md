@@ -43,7 +43,7 @@ The site is only as strong as the passphrase. Use **four or more random words** 
 
 ### 2. Push this folder to it
 
-This folder (`honeymoon-site/`) is already a git repository on `main`, with the site committed and `content/` excluded. Connect it to GitHub and push:
+This folder (`fs-honeymoon/`) is already a git repository on `main`, with the site committed and `content/` excluded. Connect it to GitHub and push:
 
 ```bash
 git remote add origin https://github.com/<your-username>/fs-honeymoon.git
@@ -256,7 +256,7 @@ The spec was written from `Fredi_Sophie_Honeymoon_Status.md`. The site uses the 
 ## Project structure
 
 ```
-honeymoon-site/
+fs-honeymoon/
 ├── content/                ← PRIVATE, git-ignored. Edit this.
 │   ├── trip.json           ← all trip data
 │   ├── photos/couple/      ← wedding photos (already resized, location data removed)
