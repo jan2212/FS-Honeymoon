@@ -16,7 +16,6 @@ const state = {
   urls: new Map(),   // path -> blob URL
   maps: [],
   filters: { leg: '', type: '', date: '' },
-  photoLeg: 'all',
   docFilter: { traveller: 'all', leg: 'all' },
   auth: { googleClientId: '', keyEndpoint: '' }, // public settings from auth.json (Sign in with Google)
 };
@@ -270,10 +269,10 @@ function nextUp() {
 }
 
 // ---------------------------------------------------------------- shared layout
-// Menu order: Home · Itinerary · The Legs (one entry per leg) · Documents · Contacts · Photos.
+// Menu order: Home · Itinerary · The Legs (one entry per leg) · Documents · Contacts.
 const NAV_BEFORE = [['', 'Home'], ['today', 'Itinerary']];
-const NAV_AFTER = [['documents', 'Documents'], ['contacts', 'Contacts'], ['photos', 'Photos']];
-const TABS = [['', '🏠', 'Home'], ['today', '📅', 'Itinerary'], ['map', '🗺️', 'Map'], ['documents', '📄', 'Docs'], ['photos', '📷', 'Photos']];
+const NAV_AFTER = [['documents', 'Documents'], ['contacts', 'Contacts']];
+const TABS = [['', '🏠', 'Home'], ['today', '📅', 'Itinerary'], ['map', '🗺️', 'Map'], ['documents', '📄', 'Docs']];
 
 function nav(route, over) {
   const legs = state.model.legs;
@@ -872,7 +871,7 @@ function pageHome() {
 
   <section class="section"><div class="wrap teasers">
     <a class="teaser" href="#/documents"><span class="big">📄</span>${sectionChip('04', 'Documents')}<h3>Key documents</h3><p class="muted">${t.documents.length} items · visas, tickets, insurance</p></a>
-    <a class="teaser dark" href="#/photos"><span class="big">📷</span><span class="section-chip" style="background:#222;border-color:#333"><b style="background:#fff;color:#111">05</b>Photos</span><h3>Your photos</h3><p class="muted">The wedding and the trip</p></a>
+    <a class="teaser dark" href="#/contacts"><span class="big">📞</span><span class="section-chip" style="background:#222;border-color:#333"><b style="background:#fff;color:#111">05</b>Contacts</span><h3>Who to call</h3><p class="muted">Agents, hotels and emergency numbers</p></a>
   </div></section>
   ` + footer();
 }
@@ -967,18 +966,6 @@ function pageDocuments() {
     <div class="chipbar">${btn('traveller', 'all', 'Everyone')}${btn('traveller', 'fredi', 'Fredi')}${btn('traveller', 'sophie', 'Sophie')}${btn('traveller', 'both', 'Both')}</div>
     <div class="chipbar">${btn('leg', 'all', 'All legs')}${m.legs.map((l) => btn('leg', l.id, `${l.flag} ${l.name}`)).join('')}</div>
     <div class="doc-grid" style="margin-top:16px">${list.length ? list.map(docCard).join('') : '<div class="empty">Nothing matches.</div>'}</div>
-  </main>` + footer();
-}
-
-function pagePhotos() {
-  const t = state.trip; const m = state.model; const sel = state.photoLeg;
-  const list = t.photos.filter((p) => sel === 'all' || p.leg === sel);
-  const btn = (v, label) => `<button type="button" data-photoleg="${v}" aria-pressed="${sel === v}">${label}</button>`;
-  return nav('photos') + `<main class="wrap">
-    <div class="page-head"><h1 class="hero-word">Your Photos</h1>
-      <p>The wedding and the best moments of the trip. Tap a photo to see it full screen. They're saved on your phone, so they open offline.</p></div>
-    <div class="chipbar">${btn('all', 'All')}${btn('couple', '💍 Wedding')}${m.legs.map((l) => btn(l.id, `${l.flag} ${l.name}`)).join('')}</div>
-    ${list.length ? `<div class="masonry" style="margin-top:16px">${list.map((p) => `<figure data-photo="${h(p.file)}">${fileImg(p.file, p.alt || p.caption)}${p.caption ? `<figcaption class="chip">${h(p.caption)}</figcaption>` : ''}</figure>`).join('')}</div>` : '<div class="empty" style="margin-top:16px">No photos here yet.</div>'}
   </main>` + footer();
 }
 
@@ -1122,7 +1109,7 @@ function notBuilt() {
 }
 
 // ---------------------------------------------------------------- router & events
-const ROUTES = { '': pageHome, today: pageToday, map: pageMap, documents: pageDocuments, photos: pagePhotos, contacts: pageContacts, print: pagePrint };
+const ROUTES = { '': pageHome, today: pageToday, map: pageMap, documents: pageDocuments, contacts: pageContacts, print: pagePrint };
 
 function render() {
   const route = location.hash.replace(/^#\/?/, '').split('?')[0];
@@ -1201,11 +1188,10 @@ async function openFile(path, download, name) {
 }
 
 function lightbox(path) {
-  const t = state.trip; const sel = state.photoLeg;
+  const t = state.trip;
   let list = t.photos;
   const route = location.hash.replace(/^#\/?/, '');
-  if (route === 'photos' && sel !== 'all') list = list.filter((p) => p.leg === sel);
-  else if (state.model.legById[route]) list = list.filter((p) => p.leg === route);
+  if (state.model.legById[route]) list = list.filter((p) => p.leg === route);
   else if (!route) list = list.filter((p) => p.leg === 'couple');
   let i = Math.max(0, list.findIndex((p) => p.file === path));
   const box = document.createElement('div'); box.className = 'lightbox'; box.setAttribute('role', 'dialog'); box.setAttribute('aria-label', 'Photo');
@@ -1262,7 +1248,6 @@ document.addEventListener('click', async (e) => {
   const dl = e.target.closest('[data-download]'); if (dl) { openFile(dl.dataset.download, true, dl.dataset.name); return; }
   const ph = e.target.closest('[data-photo]'); if (ph) { lightbox(ph.dataset.photo); return; }
   const df = e.target.closest('[data-docfilter]'); if (df) { state.docFilter[df.dataset.docfilter] = df.dataset.value; const y = window.scrollY; render(); window.scrollTo(0, y); return; }
-  const pl = e.target.closest('[data-photoleg]'); if (pl) { state.photoLeg = pl.dataset.photoleg; const y = window.scrollY; render(); window.scrollTo(0, y); return; }
   if (e.target.closest('.menu nav a')) document.getElementById('menu')?.classList.remove('open');
 });
 
