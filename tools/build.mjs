@@ -126,7 +126,23 @@ const ref = (f, where) => {
 (trip.photos || []).forEach((p, i) => ref(p.file, `photos[${i}]`));
 (trip.legs || []).forEach((l) => ref(l.image, `legs (${l.id}).image`));
 (trip.stays || []).forEach((s) => ref(s.image, `stays (${s.id}).image`));
-(trip.documents || []).forEach((d) => ref(d.file, `documents (${d.title})`));
+// Documents saved as content/documents/<id>.pdf (or .jpg / .png) are attached automatically.
+// Several files for one document: add a suffix, e.g. 16-klm-etickets-fredi.pdf and 16-klm-etickets-sophie.pdf.
+const DOC_EXTS = ['.pdf', '.jpg', '.jpeg', '.png', '.webp'];
+const docDir = join(CONTENT, 'documents');
+const docFiles = existsSync(docDir) ? (await readdir(docDir)).filter((f) => !f.startsWith('.') && DOC_EXTS.includes(extname(f).toLowerCase())).sort() : [];
+const usedDocFiles = new Set();
+(trip.documents || []).forEach((d) => {
+  if (!d.id) return;
+  const mine = docFiles.filter((f) => { const base = f.slice(0, -extname(f).length).toLowerCase(); return base === d.id || base.startsWith(d.id + '-'); });
+  if (!mine.length) return;
+  mine.forEach((f) => usedDocFiles.add(f));
+  d.files = mine.map((f) => ({ file: `documents/${f}`, label: f.slice(d.id.length, -extname(f).length).replace(/^-/, '').replace(/-/g, ' ') }));
+  if (!d.file) d.file = d.files[0].file;
+});
+(trip.documents || []).forEach((d) => (d.files || [{ file: d.file }]).forEach((x) => ref(x.file, `documents (${d.title})`)));
+(trip.documents || []).forEach((d) => { if (d.file) usedDocFiles.add(d.file.replace(/^documents\//, '')); });
+docFiles.filter((f) => !usedDocFiles.has(f)).forEach((f) => warn(`content/documents/${f} doesn't match any document id, so it isn't on the site. Rename it (see content/documents/CHECKLIST.md).`));
 
 // Photos dropped into content/photos/trip/<leg>/ are added automatically.
 const autoPhotos = [];
@@ -149,6 +165,15 @@ if (problems.length) {
   process.exit(1);
 }
 console.log(`  ✓ ${trip.legs.length} legs, ${trip.flights.length} flights, ${trip.stays.length} stays, ${trip.transfers.length} transfers, ${referenced.size} files`);
+{
+  const docs = (trip.documents || []).filter((d) => d.id);
+  const missing = docs.filter((d) => !d.file);
+  console.log(`  📄 Documents in the app: ${docs.length - missing.length} of ${docs.length}`);
+  if (missing.length) {
+    console.log('     Still to add (save into content/documents/ with this name):');
+    missing.forEach((d) => console.log(`       ${(d.id + '.pdf').padEnd(36)} ${d.title}${d.where ? `  ·  ${d.where}` : ''}`));
+  }
+}
 
 // ---------- 3. passphrase and key ----------
 

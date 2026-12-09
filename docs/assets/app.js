@@ -447,15 +447,24 @@ function contactCard(c) {
 const DOC_STATUS = { ok: 'Ready', warn: 'Needs printing or checking', missing: 'Missing' };
 function docCard(d) {
   const m = state.model;
-  const entry = d.file && state.manifest[d.file];
+  const files = (d.files || (d.file ? [{ file: d.file, label: '' }] : [])).filter((x) => state.manifest[x.file]);
+  const entry = files[0] && state.manifest[files[0].file];
   const kind = entry ? (entry.type === 'application/pdf' ? 'PDF' : 'IMG') : '—';
+  const inApp = files.length > 0;
+  // Green "Ready" only when the file is actually in the app; otherwise say plainly that it isn't yet.
+  const status = inApp ? d.status : d.id ? (d.status === 'missing' ? 'missing' : 'warn') : d.status;
+  const statusText = inApp ? (DOC_STATUS[d.status] || d.status) : d.id ? (d.status === 'missing' ? 'Missing' : 'Not in the app yet') : (DOC_STATUS[d.status] || d.status);
+  const btns = files.map((x, i) => {
+    const label = files.length > 1 ? (x.label ? x.label[0].toUpperCase() + x.label.slice(1) : `File ${i + 1}`) : '';
+    return `<button class="btn small" data-open="${h(x.file)}">Open${label ? ` · ${h(label)}` : ''}</button><button class="btn small secondary" data-download="${h(x.file)}" data-name="${h(d.title + (label ? ' ' + label : ''))}" aria-label="Download ${h(label || d.title)}">⬇︎</button>`;
+  }).join('');
   const who = { both: 'Fredi & Sophie', fredi: 'Fredi', sophie: 'Sophie' }[d.traveller] || d.traveller;
   const leg = d.leg === 'all' ? 'Whole trip' : `${m.legById[d.leg]?.flag || ''} ${m.legById[d.leg]?.name || d.leg}`;
   return `<article class="doc">
     <div class="doc-head"><span class="doc-icon">${kind}</span><div><b>${h(d.title)}</b><span class="small muted">${h(who)} · ${h(leg)}</span></div></div>
-    <div class="small">${dot(d.status)} ${h(DOC_STATUS[d.status] || d.status)}${d.where ? ` <span class="muted">· ${h(d.where)}</span>` : ''}</div>
-    <div class="actions">${entry
-      ? `<button class="btn small" data-open="${h(d.file)}">Open</button><button class="btn small secondary" data-download="${h(d.file)}" data-name="${h(d.title)}">Download</button>`
+    <div class="small">${dot(status)} ${h(statusText)}${d.where ? ` <span class="muted">· ${h(d.where)}</span>` : ''}</div>
+    <div class="actions">${inApp
+      ? btns
       : d.link ? `<a class="btn small secondary" href="${h(d.link)}" target="_blank" rel="noopener">Open private folder ↗</a>`
         : '<span class="small muted">Not on the site yet</span>'}</div>
   </article>`;
@@ -947,6 +956,7 @@ function pageDocuments() {
   return nav('documents') + `<main class="wrap">
     <div class="page-head"><h1 class="hero-word">Key Documents</h1>
       <p>Visas, tickets, vouchers and insurance in one place. Passport scans are deliberately kept off this site.</p>
+      ${(() => { const ds = t.documents.filter((d) => d.id); const n = ds.filter((d) => (d.files || (d.file ? [d] : [])).some((x) => state.manifest[x.file])).length; return `<p class="small"><b>${n} of ${ds.length}</b> documents are saved in the app${n < ds.length ? '. The rest are still being added.' : '.'}</p>`; })()}
       <div class="actions"><a class="btn" href="#/print">🖨 Print pack</a><button class="btn secondary" data-action="save-offline">⬇︎ Save all to this phone</button></div></div>
     <div class="chipbar">${btn('traveller', 'all', 'Everyone')}${btn('traveller', 'fredi', 'Fredi')}${btn('traveller', 'sophie', 'Sophie')}${btn('traveller', 'both', 'Both')}</div>
     <div class="chipbar">${btn('leg', 'all', 'All legs')}${m.legs.map((l) => btn('leg', l.id, `${l.flag} ${l.name}`)).join('')}</div>

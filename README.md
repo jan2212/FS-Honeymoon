@@ -85,6 +85,15 @@ You can also preview with VS Code's **Live Server** (click **Go Live**). `.vscod
 
 To preview a date during the trip: `http://localhost:8080/?now=2026-12-19T05:00:00Z`
 
+### Adding documents (tickets, visas, insurance…)
+
+Every document has a fixed file name, listed in **`content/documents/CHECKLIST.md`** (private) along with where to find the original.
+
+1. Download the PDF (or a photo of a paper document, `.jpg`/`.png`).
+2. Save it into `content/documents/` under its name from the checklist, e.g. `16-klm-etickets.pdf`. For one file each, add a suffix: `16-klm-etickets-fredi.pdf`, `16-klm-etickets-sophie.pdf`.
+3. Run `node tools/build.mjs`. It attaches the file automatically (no `trip.json` editing), and prints **"Documents in the app: x of 28"** plus the ones still missing. A wrongly named file gets a warning.
+4. Push. On the phones, **Documents → Save all to this phone** stores them for offline use.
+
 **GitHub Pages settings** (already done): Settings → Pages → *Deploy from a branch* → `main` → `/docs`. After each push, the *pages build and deployment* run in the **Actions** tab goes green within a minute or two. That's GitHub publishing; it doesn't interfere with anything else.
 
 ---
