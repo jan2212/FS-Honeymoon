@@ -18,7 +18,12 @@ const ISSUERS = ['accounts.google.com', 'https://accounts.google.com'];
 function doPost(e) {
   let out;
   try {
-    out = handle_(JSON.parse((e && e.postData && e.postData.contents) || '{}'));
+    const body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+    const action = body.action || 'key';
+    if (action === 'key') out = handle_(body);
+    else if (action === 'loc-put') out = locPut_(body);
+    else if (action === 'loc-get') out = locGet_(body);
+    else out = { ok: false, error: 'bad-action' };
   } catch (err) {
     out = { ok: false, error: 'bad-request' };
   }
@@ -59,4 +64,82 @@ function handle_(body) {
   }
   console.log('Key released to: ' + email);
   return { ok: true, key: siteKey, email: email };
+}
+
+// ---------------------------------------------------------------- live location
+// Phones that have "Share our location" switched on send their position here; every unlocked
+// device reads it back for the map. Requests carry a token: an HMAC of the site key, which only
+// devices that have the key can compute. The latest point is kept in LOC_LAST and a trail per day
+// (UTC) in LOC_T_<date>. To wipe all location data, run clearLocations() from the editor.
+
+const LOC_MOVE_KM = 0.3;          // add a trail point after moving 300 m…
+const LOC_EVERY_MS = 30 * 60e3;   // …or after 30 minutes
+const LOC_DAY_MAX_CHARS = 8500;   // Script Properties allow ~9 KB per value
+
+function locAuthorised_(body) {
+  const siteKey = PropertiesService.getScriptProperties().getProperty('SITE_KEY');
+  if (!siteKey || !body.token) return false;
+  const sig = Utilities.computeHmacSha256Signature(
+    Utilities.newBlob('fs-location-v1').getBytes(),
+    Utilities.base64Decode(siteKey),
+  );
+  return Utilities.base64Encode(sig) === String(body.token);
+}
+
+function km_(a, b) {
+  const r = Math.PI / 180;
+  const x = Math.sin((b[0] - a[0]) * r / 2) ** 2 + Math.cos(a[0] * r) * Math.cos(b[0] * r) * Math.sin((b[1] - a[1]) * r / 2) ** 2;
+  return 6371 * 2 * Math.asin(Math.sqrt(x));
+}
+
+function locPut_(body) {
+  if (!locAuthorised_(body)) return { ok: false, error: 'not-allowed' };
+  const nowMs = Date.now();
+  const points = (Array.isArray(body.points) ? body.points : []).slice(0, 100)
+    .map((p) => ({ lat: Number(p.lat), lng: Number(p.lng), acc: Math.round(Number(p.acc) || 0), ts: Math.round(Number(p.ts)) }))
+    .filter((p) => isFinite(p.lat) && isFinite(p.lng) && Math.abs(p.lat) <= 90 && Math.abs(p.lng) <= 180
+      && p.ts > nowMs - 21 * 864e5 && p.ts < nowMs + 10 * 60e3)
+    .sort((a, b) => a.ts - b.ts);
+  if (!points.length) return { ok: true, saved: 0 };
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const props = PropertiesService.getScriptProperties();
+    let last = JSON.parse(props.getProperty('LOC_LAST') || 'null');
+    const days = {};
+    points.forEach((p) => {
+      if (!last || p.ts >= last.ts) last = p;
+      const day = new Date(p.ts).toISOString().slice(0, 10);
+      if (!days[day]) days[day] = JSON.parse(props.getProperty('LOC_T_' + day) || '[]');
+      const trail = days[day];
+      const pt = [Math.round(p.lat * 1e4) / 1e4, Math.round(p.lng * 1e4) / 1e4, Math.round(p.ts / 60e3)];
+      const prev = trail[trail.length - 1];
+      if (prev && km_(prev, pt) < LOC_MOVE_KM && (pt[2] - prev[2]) * 60e3 < LOC_EVERY_MS) return;
+      if (JSON.stringify(trail).length + 30 > LOC_DAY_MAX_CHARS) return;
+      trail.push(pt);
+    });
+    const write = { LOC_LAST: JSON.stringify(last) };
+    Object.keys(days).forEach((d) => { write['LOC_T_' + d] = JSON.stringify(days[d]); });
+    props.setProperties(write);
+  } finally {
+    lock.releaseLock();
+  }
+  return { ok: true, saved: points.length };
+}
+
+function locGet_(body) {
+  if (!locAuthorised_(body)) return { ok: false, error: 'not-allowed' };
+  const all = PropertiesService.getScriptProperties().getProperties();
+  const trail = Object.keys(all).filter((k) => k.indexOf('LOC_T_') === 0).sort()
+    .reduce((list, k) => list.concat(JSON.parse(all[k])), []);
+  return { ok: true, last: JSON.parse(all.LOC_LAST || 'null'), trail: trail };
+}
+
+// Run this from the Apps Script editor (select it, then ▶ Run) to delete all stored locations.
+function clearLocations() {
+  const props = PropertiesService.getScriptProperties();
+  Object.keys(props.getProperties())
+    .filter((k) => k === 'LOC_LAST' || k.indexOf('LOC_T_') === 0)
+    .forEach((k) => props.deleteProperty(k));
 }

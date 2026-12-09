@@ -9,6 +9,7 @@ const app = document.getElementById('app');
 const state = {
   bundle: null,      // encrypted bundle as fetched
   key: null,         // CryptoKey
+  raw: null,         // raw key bytes (used to sign live-location requests)
   trip: null,        // decrypted trip.json
   manifest: {},      // path -> { id, type, size }
   model: null,       // derived data
@@ -25,8 +26,10 @@ const savePrefs = () => localStorage.setItem(PREFS, JSON.stringify(prefs));
 
 // ---------------------------------------------------------------- time
 // Add ?now=2026-12-19T05:00:00Z to the URL to preview the site as it will look on that date.
+// The preview clock keeps ticking from that moment, so countdowns can be checked.
 const NOW_OVERRIDE = new URLSearchParams(location.search).get('now');
-const now = () => (NOW_OVERRIDE ? new Date(NOW_OVERRIDE) : new Date());
+const NOW_SHIFT = NOW_OVERRIDE && !Number.isNaN(Date.parse(NOW_OVERRIDE)) ? Date.parse(NOW_OVERRIDE) - Date.now() : 0;
+const now = () => new Date(Date.now() + NOW_SHIFT);
 const pad = (n) => String(n).padStart(2, '0');
 const localISO = (d = now()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const D = (iso) => new Date(iso + 'T00:00:00Z');
@@ -216,7 +219,18 @@ function buildModel(trip) {
   });
   const totalNights = trip.stays.reduce((n, s) => n + nightsBetween(s.checkIn, s.checkOut), 0);
   const days = [...new Set(ev.map((e) => e.date))];
-  return { legs, legById, placeById, events: ev, totalNights, days, airport };
+
+  // One entry per night in a bed, numbered from 1, for the trip log on the homepage.
+  const nights = [];
+  [...trip.stays].sort((a, b) => a.checkIn.localeCompare(b.checkIn)).forEach((s) => {
+    for (let d = D(s.checkIn); d < D(s.checkOut); d = new Date(+d + 864e5)) {
+      const date = d.toISOString().slice(0, 10);
+      nights.push({ date, stay: s, leg: legById[s.leg], area: s.area || placeById[s.place]?.name || s.name });
+    }
+  });
+  nights.forEach((n, i) => { n.n = i + 1; });
+  const flightsOut = ev.filter((e) => e.kind === 'flight' && e.utc);
+  return { legs, legById, placeById, events: ev, totalNights, days, airport, nights, departure: flightsOut[0] || null, homeFlight: flightsOut[flightsOut.length - 1] || null };
 }
 
 function currentLeg() {
@@ -241,20 +255,32 @@ function nextUp() {
 }
 
 // ---------------------------------------------------------------- shared layout
-const NAV = [['today', 'Itinerary'], ['map', 'Map'], ['uganda', 'Uganda'], ['mozambique', 'Mozambique'], ['tanzania', 'Tanzania'], ['documents', 'Documents'], ['photos', 'Photos'], ['contacts', 'Contacts']];
-const TABS = [['today', '📅', 'Today'], ['map', '🗺️', 'Map'], ['documents', '📄', 'Docs'], ['photos', '📷', 'Photos']];
+// Menu order: Home · Itinerary · The Legs (one entry per leg) · Documents · Contacts · Photos.
+const NAV_BEFORE = [['', 'Home'], ['today', 'Itinerary']];
+const NAV_AFTER = [['documents', 'Documents'], ['contacts', 'Contacts'], ['photos', 'Photos']];
+const TABS = [['', '🏠', 'Home'], ['today', '📅', 'Itinerary'], ['map', '🗺️', 'Map'], ['documents', '📄', 'Docs'], ['photos', '📷', 'Photos']];
 
 function nav(route, over) {
+  const legs = state.model.legs;
+  const cur = (r) => (route === r ? 'aria-current="page"' : '');
+  const link = ([r, l]) => `<a href="#/${r}" ${cur(r)}>${l}</a>`;
+  const legLink = (l) => `<a href="#/${l.id}" ${cur(l.id)}><span aria-hidden="true">${h(l.flag)}</span> ${h(l.name)}<small>${h(l.dateLabel)}</small></a>`;
+  const onLeg = legs.some((l) => l.id === route);
   return `<header class="nav ${over ? 'over' : ''}" id="nav"><div class="wrap nav-inner">
     <a class="logo" href="#/" aria-label="F&S home">F&amp;S</a>
-    <nav class="nav-links" aria-label="Main">${NAV.map(([r, l]) => `<a href="#/${r}" ${route === r ? 'aria-current="page"' : ''}>${l}</a>`).join('')}</nav>
+    <nav class="nav-links" aria-label="Main">${NAV_BEFORE.map(link).join('')}
+      <div class="nav-dd"><button type="button" class="nav-dd-btn ${onLeg ? 'on' : ''}" data-action="legs-dd" aria-expanded="false" aria-haspopup="true">The Legs <span aria-hidden="true">▾</span></button>
+        <div class="nav-dd-menu" hidden>${legs.map(legLink).join('')}</div></div>
+      ${NAV_AFTER.map(link).join('')}</nav>
     <div class="nav-tools">
       <button type="button" data-action="hide-refs" aria-pressed="${prefs.hideRefs}" title="${prefs.hideRefs ? 'Show' : 'Hide'} booking refs">${prefs.hideRefs ? '🙈' : '👁'}</button>
       <button type="button" class="menu-btn" data-action="menu" aria-label="Open menu">☰</button>
     </div>
   </div></header>
   <div class="menu" id="menu" role="dialog" aria-label="Menu"><div class="menu-head"><a class="logo" href="#/">F&amp;S</a><button type="button" class="icon-btn" data-action="menu-close" aria-label="Close menu">✕</button></div>
-    <nav>${[['', 'Home'], ...NAV, ['johannesburg', 'Johannesburg']].map(([r, l]) => `<a href="#/${r}">${l}</a>`).join('')}</nav>
+    <nav>${NAV_BEFORE.map(link).join('')}
+      <details class="menu-legs" ${onLeg ? 'open' : ''}><summary>The Legs</summary><div>${legs.map(legLink).join('')}</div></details>
+      ${NAV_AFTER.map(link).join('')}</nav>
     <div style="margin-top:auto;display:flex;gap:8px"><button class="btn secondary" data-action="lock">🔒 Lock this device</button></div>
   </div>
   <nav class="tabbar" aria-label="Quick">${TABS.map(([r, i, l]) => `<a href="#/${r}" ${route === r ? 'aria-current="page"' : ''}><span>${i}</span>${l}</a>`).join('')}</nav>`;
@@ -263,16 +289,30 @@ function nav(route, over) {
 function footer() {
   const t = state.trip; const c = t.contacts;
   const pick = (name) => c.find((x) => x.name === name);
+  const agentLine = (x) => {
+    if (!x) return '';
+    const l = state.model.legById[x.leg];
+    return `<li>${h(x.name)} · ${h(x.org)}<br><span style="opacity:.65">${l ? `${h(l.flag)} ${h(l.name)}` : ''}</span>${x.phone?.[0] ? `<br>${telLink(x.phone[0])}` : ''}</li>`;
+  };
   const line = (x) => (x ? `<li>${h(x.name)}${x.phone?.[0] ? `<br>${telLink(x.phone[0])}` : ''}</li>` : '');
   return `<footer class="footer"><div class="wrap">
     <div class="footer-grid">
       <div><div class="big">F&amp;S</div><p style="opacity:.7;max-width:300px">${h(t.trip.dateLabel)}. ${h(t.trip.countries.join(' · '))}.</p></div>
       <div><h4>Emergency</h4><ul>${line(pick('Generali (Fredi)'))}${line(pick('Würzburger (Sophie)'))}<li><a href="#/contacts">German embassies →</a></li></ul></div>
-      <div><h4>Agents</h4><ul>${line(pick('Bridget Cohen'))}${line(pick('Jacqueline FitzGerald'))}${line(pick('Vanessa'))}</ul></div>
-      <div><h4>This site</h4><ul><li>Maintained by ${h(t.meta.maintainer.name)}${t.meta.maintainer.phone ? `<br>${telLink(t.meta.maintainer.phone)}` : ''}</li><li><a href="#/contacts">All contacts →</a></li><li><a href="#/print">Print the itinerary →</a></li></ul></div>
+      <div><h4>Agents</h4><ul>${['Bridget Cohen', 'Vanessa', 'Jacqueline FitzGerald'].map((n) => agentLine(pick(n))).join('')}</ul></div>
+      <div><h4>More</h4><ul><li><a href="#/contacts">All contacts →</a></li><li><a href="#/print">Print the itinerary →</a></li></ul></div>
     </div>
+    ${photoCredits()}
     <div class="footer-bottom"><span>Last updated ${h(fmt(t.meta.updated, { day: 'numeric', month: 'long', year: 'numeric' }))}</span><span><button data-action="lock">Lock this device</button></span></div>
   </div></footer>`;
+}
+
+function photoCredits() {
+  const t = state.trip; const seen = new Map();
+  [...t.legs, ...t.stays].forEach((x) => { if (x.image && x.credit && !seen.has(x.image)) seen.set(x.image, x); });
+  if (!seen.size) return '';
+  const item = (x) => `<li>${x.creditUrl ? `<a href="${h(x.creditUrl)}" target="_blank" rel="noopener">${h(x.creditTitle || 'Photo')}</a>` : h(x.creditTitle || 'Photo')}: ${h(x.credit)}</li>`;
+  return `<details class="credits"><summary>Photo credits</summary><ul>${[...seen.values()].map(item).join('')}</ul></details>`;
 }
 
 function sectionChip(n, label) { return `<span class="section-chip"><b>${h(n)}</b>${h(label)}</span>`; }
@@ -433,7 +473,7 @@ function albumButton(legId) {
 function mapBlock(id, { legId = null, compact = false } = {}) {
   return `<div class="map-shell ${compact ? 'compact' : ''}">
     <div class="map" id="${id}" data-map data-leg="${legId || ''}" role="region" aria-label="Map of ${legId ? state.model.legById[legId].name : 'the trip'}"></div>
-    <div class="map-tools"><button type="button" class="btn small secondary" data-action="list-view" data-target="${id}">List view</button></div>
+    <div class="map-tools"><button type="button" class="btn small secondary" data-action="loc-zoom" data-target="${id}" data-loc-btn hidden>📍 Where are they?</button><button type="button" class="btn small secondary" data-action="list-view" data-target="${id}">List view</button></div>
     <div class="place-list" id="${id}-list" hidden>${placeList(legId)}</div>
   </div>`;
 }
@@ -483,6 +523,7 @@ function mountMaps() {
     const legId = el.dataset.leg || null;
     const map = L.map(el, { scrollWheelZoom: false, worldCopyJump: false, zoomSnap: 0.25 });
     state.maps.push(map);
+    map._fsLeg = legId;
     const tiles = trip.map || {};
     L.tileLayer(tiles.tiles || 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
       attribution: tiles.attribution || '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
@@ -531,7 +572,227 @@ function mountMaps() {
     }
     map.fitBounds(L.latLngBounds(places.map((p) => [p.lat, p.lng])).pad(legId ? 0.35 : 0.12), { maxZoom: 9 });
     map.on('popupopen', (e) => hydrateFiles(e.popup.getElement()));
+    drawLoc(map);
   });
+}
+
+// ---------------------------------------------------------------- trip log & countdown
+// Before the trip: a live countdown to take-off. During: "Night 7 · Sussurro" plus a countdown to
+// the next item. Underneath, a strip with every night of the trip, ticked off as they pass.
+const MS = { s: 1e3, m: 6e4, h: 36e5, d: 864e5 };
+function countdownText(ms, { seconds = true } = {}) {
+  if (ms <= 0) return 'now';
+  const d = Math.floor(ms / MS.d); const hh = Math.floor((ms % MS.d) / MS.h); const mm = Math.floor((ms % MS.h) / MS.m); const ss = Math.floor((ms % MS.m) / MS.s);
+  const parts = d ? [`${d}d`, `${pad(hh)}h`, `${pad(mm)}m`] : hh ? [`${hh}h`, `${pad(mm)}m`] : [`${mm}m`];
+  if (seconds) parts.push(`${pad(ss)}s`);
+  return parts.join(' ');
+}
+const until = (utc, opts = {}) => `<span class="until" data-until="${utc}" data-sec="${opts.seconds === false ? 0 : 1}">${countdownText(utc - now().getTime(), opts)}</span>`;
+
+function homeArrival() {
+  const f = state.trip.flights[state.trip.flights.length - 1];
+  if (!f?.arr) return D(state.trip.trip.end).getTime() + MS.d;
+  const date = new Date(D(f.date).getTime() + (f.arrDays || 0) * MS.d).toISOString().slice(0, 10);
+  return toUTC(date, f.arr, f.arrTz);
+}
+
+function tripPhase() {
+  const t = now().getTime(); const m = state.model;
+  if (m.departure && t < m.departure.utc) return 'before';
+  if (t >= homeArrival()) return 'after';
+  return 'during';
+}
+
+function logItems() {
+  const m = state.model; const t = state.trip;
+  const lastNight = m.nights[m.nights.length - 1];
+  const homeDate = lastNight ? new Date(D(lastNight.date).getTime() + MS.d).toISOString().slice(0, 10) : t.trip.end;
+  return [
+    { date: t.trip.start, label: 'Departure', area: 'Berlin → Doha', flag: '✈️', tint: 'var(--accent)' },
+    ...m.nights.map((n) => ({ date: n.date, label: `Night ${n.n}`, area: n.area, flag: n.leg.flag, tint: n.leg.tint, leg: n.leg.id })),
+    { date: homeDate, label: 'Night flight', area: 'Home to Berlin', flag: '✈️', tint: 'var(--accent)' },
+  ];
+}
+
+function tripLog() {
+  const m = state.model; const t = state.trip; const phase = tripPhase();
+  const today = localISO(); const nightsTotal = m.nights.length;
+  const totalDays = nightsBetween(t.trip.start, t.trip.end) + 1;
+  let card;
+  if (phase === 'before') {
+    const d = m.departure;
+    card = `<small class="log-k">Countdown to take-off</small>
+      <div class="log-big">${until(d.utc)}</div>
+      <p class="log-sub">${h(d.sub.split(' · ')[0])} · ${h(d.title)} · ${h(fmtDay(d.date))}, ${h(d.time)} ${h(d.tz)}</p>`;
+  } else if (phase === 'after') {
+    card = `<small class="log-k">Back home</small><div class="log-big">Welcome home</div>
+      <p class="log-sub">${plural(nightsTotal, 'night')} · ${h(t.trip.countries.length)} countries · ${h(t.trip.dateLabel)}</p>`;
+  } else {
+    const day = Math.min(totalDays, nightsBetween(t.trip.start, today) + 1);
+    const night = m.nights.find((n) => n.date === today);
+    // The next timed item, unless something without a time yet (e.g. a TBC flight) comes on an earlier day.
+    const timed = nextEvent();
+    const untimed = m.events.find((x) => !x.utc && x.date > today && x.kind !== 'stay' && (!timed || x.date < timed.date));
+    const e = untimed || timed;
+    const where = night
+      ? `Night ${night.n} <span class="log-of">of ${nightsTotal}</span> · ${h(night.area)}`
+      : today < (m.nights[0]?.date || '') ? 'On the way' : 'Heading home';
+    const stayLine = night ? `${h(night.leg.flag)} ${h(night.stay.name)}` : today < (m.nights[0]?.date || '') ? '✈️ Overnight via Doha' : '✈️ Overnight flight to Amsterdam, then Berlin';
+    card = `<small class="log-k">Day ${day} of ${totalDays}</small>
+      <div class="log-big">${where}</div>
+      <p class="log-sub">${stayLine}</p>
+      ${e ? `<p class="log-next"><span>Next</span> ${h(e.short)} · ${e.date === today ? '' : h(fmtDay(e.date)) + ', '}${e.utc ? `${h(e.time)} ${h(e.tz)} · in ${until(e.utc, { seconds: false })}` : 'time TBC'}</p>` : ''}`;
+  }
+  const items = logItems().map((it) => {
+    const st = it.date < today ? 'past' : it.date === today && phase === 'during' ? 'now' : 'future';
+    return `<li class="log-item ${st}" style="--tint:${it.tint}">${it.leg ? `<a href="#/${it.leg}">` : '<div>'}
+      <small>${h(it.label)} · ${h(fmtShort(it.date))}</small><b>${h(it.area)}</b><span class="log-flag">${st === 'past' ? '✓' : h(it.flag)}</span>
+    ${it.leg ? '</a>' : '</div>'}</li>`;
+  }).join('');
+  return `<section class="section triplog" id="triplog"><div class="wrap">
+    <div class="log-card">${card}${locAvailable() ? '<p class="log-live" data-live></p>' : ''}</div>
+    <ol class="log-strip" aria-label="Every night of the trip">${items}</ol>
+  </div></section>`;
+}
+
+function tick() {
+  const n = now().getTime(); let crossed = false;
+  document.querySelectorAll('[data-until]').forEach((el) => {
+    const ms = Number(el.dataset.until) - n;
+    if (ms <= 0) crossed = true;
+    el.textContent = countdownText(ms, { seconds: el.dataset.sec !== '0' });
+  });
+  const log = document.getElementById('triplog');
+  // Redraw the log when a countdown runs out or the date changes, so it moves on by itself.
+  if (log && (crossed || tick.day !== localISO())) { tick.day = localISO(); log.outerHTML = tripLog(); centreLog(); updateLiveUI(); }
+}
+function centreLog() {
+  const strip = document.querySelector('.log-strip'); const cur = strip?.querySelector('.now') || strip?.querySelector('.future');
+  if (strip && cur) strip.scrollLeft = cur.offsetLeft - strip.offsetLeft - (strip.clientWidth - cur.offsetWidth) / 2;
+}
+
+// ---------------------------------------------------------------- live location
+// A phone with "Share our location" switched on sends its position (only while the site is open)
+// to the Apps Script, which keeps the latest point and a daily trail. Every unlocked device can read it.
+// Requests are authorised with an HMAC of the site key, so only people with the key can read or write.
+const LOC_CACHE = 'fs.loc';
+const LOC_QUEUE = 'fs.locQueue';
+const loc = { data: JSON.parse(localStorage.getItem(LOC_CACHE) || 'null'), watch: null, token: null, timer: null };
+const locAvailable = () => Boolean(state.auth.keyEndpoint && state.raw);
+const toRad = (x) => (x * Math.PI) / 180;
+const km = (a, b) => 6371 * 2 * Math.asin(Math.sqrt(Math.sin(toRad(b.lat - a.lat) / 2) ** 2 + Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.sin(toRad(b.lng - a.lng) / 2) ** 2));
+function ago(ts) {
+  const ms = now().getTime() - ts;
+  if (ms < 2 * MS.m) return 'just now';
+  if (ms < MS.h) return `${Math.round(ms / MS.m)} min ago`;
+  if (ms < MS.d) return `${Math.round(ms / MS.h)} h ago`;
+  return new Date(ts).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+}
+function nearName(p) {
+  const near = state.trip.places.map((x) => [x, km(p, x)]).sort((a, b) => a[1] - b[1])[0];
+  if (near && near[1] < 40) return `near ${near[0].name}`;
+  const ap = Object.values(state.trip.airports).map((x) => [x, km(p, x)]).sort((a, b) => a[1] - b[1])[0];
+  if (ap && ap[1] < 30) return `near ${ap[0].name}`;
+  return `at ${p.lat.toFixed(2)}, ${p.lng.toFixed(2)}`;
+}
+
+async function locToken() {
+  if (loc.token) return loc.token;
+  const k = await crypto.subtle.importKey('raw', state.raw, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  loc.token = toB64(await crypto.subtle.sign('HMAC', k, new TextEncoder().encode('fs-location-v1')));
+  return loc.token;
+}
+async function locCall(body) {
+  const res = await fetch(state.auth.keyEndpoint, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ ...body, token: await locToken() }) });
+  return res.json();
+}
+
+async function fetchLoc() {
+  if (!locAvailable() || !navigator.onLine) return;
+  try {
+    const out = await locCall({ action: 'loc-get' });
+    if (!out?.ok) return;
+    loc.data = { last: out.last || null, trail: out.trail || [] };
+    localStorage.setItem(LOC_CACHE, JSON.stringify(loc.data));
+    updateLiveUI();
+  } catch { /* offline: keep the cached position */ }
+}
+
+function onPosition(p) {
+  const pt = { lat: +p.coords.latitude.toFixed(5), lng: +p.coords.longitude.toFixed(5), acc: Math.round(p.coords.accuracy || 0), ts: Math.round(p.timestamp || Date.now()) };
+  const q = JSON.parse(localStorage.getItem(LOC_QUEUE) || '[]');
+  const prev = q[q.length - 1] || loc.data?.last;
+  // Only keep a point when they've moved 300 m or 15 minutes have passed: saves battery and data.
+  if (prev && km(prev, pt) < 0.3 && pt.ts - prev.ts < 15 * MS.m) return;
+  q.push(pt);
+  localStorage.setItem(LOC_QUEUE, JSON.stringify(q.slice(-300)));
+  loc.data = { trail: [], ...(loc.data || {}), last: pt };
+  localStorage.setItem(LOC_CACHE, JSON.stringify(loc.data));
+  updateLiveUI();
+  flushLoc();
+}
+
+async function flushLoc() {
+  if (flushLoc.busy || !navigator.onLine || !locAvailable()) return;
+  const q = JSON.parse(localStorage.getItem(LOC_QUEUE) || '[]');
+  if (!q.length) return;
+  flushLoc.busy = true;
+  try {
+    const batch = q.slice(0, 100);
+    const out = await locCall({ action: 'loc-put', points: batch });
+    if (out?.ok) {
+      const rest = JSON.parse(localStorage.getItem(LOC_QUEUE) || '[]').slice(batch.length);
+      localStorage.setItem(LOC_QUEUE, JSON.stringify(rest));
+      await fetchLoc();
+    }
+  } catch { /* no signal: the queue is sent next time */ } finally { flushLoc.busy = false; }
+  updateLiveUI();
+}
+
+function startWatch() {
+  if (loc.watch !== null || !prefs.shareLoc || !locAvailable() || !('geolocation' in navigator)) return;
+  loc.watch = navigator.geolocation.watchPosition(onPosition, (err) => {
+    if (err.code === 1) { prefs.shareLoc = false; savePrefs(); stopWatch(); toast('Location permission was turned off for this site'); updateLiveUI(); }
+  }, { enableHighAccuracy: false, maximumAge: 2 * MS.m, timeout: MS.m });
+}
+function stopWatch() { if (loc.watch !== null) navigator.geolocation.clearWatch(loc.watch); loc.watch = null; }
+function toggleSharing() {
+  if (prefs.shareLoc) { prefs.shareLoc = false; savePrefs(); stopWatch(); toast('This phone has stopped sharing its location'); updateLiveUI(); return; }
+  if (!('geolocation' in navigator)) { toast('This browser can\'t share its location'); return; }
+  prefs.shareLoc = true; savePrefs(); startWatch(); updateLiveUI();
+  toast('Sharing location while the site is open');
+}
+
+function liveBar() {
+  if (!locAvailable()) return '';
+  return `<div class="live-bar"><span class="live-dot" aria-hidden="true"></span><span class="live-text" data-live></span>
+    <button type="button" class="btn small" data-action="share-loc" data-share-btn></button></div>`;
+}
+
+function updateLiveUI() {
+  const last = loc.data?.last;
+  const queued = JSON.parse(localStorage.getItem(LOC_QUEUE) || '[]').length;
+  document.querySelectorAll('[data-live]').forEach((el) => {
+    el.innerHTML = last ? `📍 Last seen ${h(nearName(last))} · ${h(ago(last.ts))}${queued ? ` <span class="small muted">· ${queued} waiting to send</span>` : ''}` : '📍 No live location yet';
+  });
+  document.querySelectorAll('[data-share-btn]').forEach((b) => {
+    b.textContent = prefs.shareLoc ? 'Sharing from this phone · Stop' : 'Share our location';
+    b.classList.toggle('secondary', prefs.shareLoc);
+  });
+  document.querySelectorAll('[data-loc-btn]').forEach((b) => { b.hidden = !last; });
+  state.maps.forEach(drawLoc);
+}
+
+function drawLoc(map) {
+  const L = window.L; if (!L) return;
+  map._fsLoc?.remove(); map._fsLoc = null;
+  const last = loc.data?.last; if (!last) return;
+  const g = L.layerGroup();
+  const trail = (loc.data.trail || []).map(([lat, lng]) => [lat, lng]);
+  if (!map._fsLeg && trail.length > 1) L.polyline([...trail, [last.lat, last.lng]], { color: '#1F5BD6', weight: 2.5, opacity: 0.55 }).addTo(g);
+  L.marker([last.lat, last.lng], { icon: L.divIcon({ className: '', html: '<div class="you"><span></span></div>', iconSize: [22, 22], iconAnchor: [11, 11] }), zIndexOffset: 1000, keyboard: false })
+    .bindTooltip(`Fredi &amp; Sophie · ${h(ago(last.ts))}`, { direction: 'top', offset: [0, -10] }).addTo(g);
+  g.addTo(map); map._fsLoc = g;
 }
 
 // ---------------------------------------------------------------- pages
@@ -543,7 +804,7 @@ function pageHome() {
   const heroImgs = m.legs.filter((l) => l.image);
   return nav('', true) + `
   <section class="hero">
-    <div class="hero-bg">${heroImgs.length ? heroImgs.map((l, i) => `<div class="fade ${i === 0 ? 'on' : ''}">${fileImg(l.image, l.name)}</div>`).join('') : scene('hero', 'hero')}</div>
+    <div class="hero-bg">${heroImgs.length ? heroImgs.map((l, i) => `<div class="fade ${i === 0 ? 'on' : ''}">${fileImg(l.image, l.imageAlt || l.name)}</div>`).join('') : scene('hero', 'hero')}</div>
     <div class="wrap hero-content">
       <h1 class="hero-word">${h(t.trip.title)}</h1>
       <p class="hero-sub">${h(t.trip.travellers.join(' & '))} · ${m.legs.filter((l) => l.id !== 'johannesburg').map((l) => h(l.name)).join(' · ')} · ${h(t.trip.dateLabel)}</p>
@@ -556,9 +817,10 @@ function pageHome() {
     </div>
   </section>
 
+  ${tripLog()}
+
   <section class="section"><div class="wrap">
-    <div class="pills"><span class="pill">💍 ${h(t.trip.married)}</span><span class="pill">🌍 ${m.totalNights} nights · ${m.legs.length - 1} legs + Joburg stopovers</span></div>
-    <div class="headline-wrap" style="margin-top:22px">
+    <div class="headline-wrap">
       <h2 class="headline">${h(t.trip.travellers.join(' & '))} means <span class="l2">Going Places</span></h2>
       ${flightPathSVG()}
     </div>
@@ -576,7 +838,8 @@ function pageHome() {
 
   <section class="section" id="map"><div class="wrap">
     ${sectionChip('02', 'The Map')}
-    <div class="sec-head"><h2 class="headline">Where <span class="l2">we're going</span></h2><p>Tap a pin for the stay and dates, or a country label to zoom in. Dashed lines are flights.</p></div>
+    <div class="sec-head"><h2 class="headline">Where <span class="l2">we're going</span></h2><p>Tap a pin for the stay and dates, or a country label to zoom in. Dashed lines are flights. The blue dot is where Fredi &amp; Sophie were last seen.</p></div>
+    ${liveBar()}
     ${mapBlock('map-home')}
   </div></section>
 
@@ -621,7 +884,8 @@ function pageToday() {
 
 function pageMap() {
   return nav('map') + `<main class="wrap">
-    <div class="page-head"><h1 class="hero-word">Map</h1><p>Tap a pin for the stay, or a country label to zoom in. Dashed lines are flights, solid lines are road transfers. Locations of camps are approximate.</p></div>
+    <div class="page-head"><h1 class="hero-word">Map</h1><p>Tap a pin for the stay, or a country label to zoom in. Dashed lines are flights, solid lines are road transfers. The blue dot and line show where Fredi &amp; Sophie have actually been. Locations of camps are approximate.</p></div>
+    ${liveBar()}
     ${mapBlock('map-full')}
     <div class="leg-cards" style="margin-top:24px">${state.model.legs.map(legCard).join('')}</div>
   </main>` + footer();
@@ -641,7 +905,8 @@ function pageLeg(id) {
   const uniqueStays = new Set(stays.map((s) => s.name)).size;
   return nav(id, true) + `<div style="--tint:${l.tint}">
   <section class="hero leg">
-    <div class="hero-bg">${l.image ? fileImg(l.image, l.name) : legScene(l, 'legHero')}</div>
+    <div class="hero-bg">${l.image ? fileImg(l.image, l.imageAlt || l.name) : legScene(l, 'legHero')}</div>
+    ${l.image && l.credit ? `<span class="hero-credit">Photo: ${h(l.credit)}</span>` : ''}
     <div class="wrap hero-content">
       <p class="hero-sub" style="margin:0 0 10px">${h(l.flag)} ${h(l.name)} · ${h(l.dateLabel)}</p>
       <h1 class="hero-word">${h(l.heroWord)}</h1>
@@ -707,10 +972,9 @@ function pageContacts() {
   const t = state.trip; const m = state.model;
   const group = (title, list) => (list.length ? `<section class="leg-sec"><h2 class="h2" style="margin-bottom:18px">${title}</h2><div class="contact-grid">${list.map(contactCard).join('')}</div></section>` : '');
   return nav('contacts') + `<main class="wrap">
-    <div class="page-head"><h1 class="hero-word">Contacts</h1><p>Emergency numbers, agents and hotels. Tap a number to call.</p></div>
-    ${group('Emergency, insurance &amp; embassies', t.contacts.filter((c) => c.leg === 'all'))}
-    ${m.legs.map((l) => group(`${h(l.flag)} ${h(l.name)}`, t.contacts.filter((c) => c.leg === l.id))).join('')}
-    <section class="leg-sec"><h2 class="h2" style="margin-bottom:18px">This site</h2><div class="contact-grid">${contactCard({ name: t.meta.maintainer.name, org: 'Keeps this site up to date', phone: t.meta.maintainer.phone ? [t.meta.maintainer.phone] : [], email: t.meta.maintainer.email || null })}</div></section>
+    <div class="page-head"><h1 class="hero-word">Contacts</h1><p>Agents, hotels and embassies for each leg, in trip order, then insurance and emergency. Tap a number to call.</p></div>
+    ${m.legs.map((l) => group(`${h(l.flag)} ${h(l.name)} <span class="muted" style="font-size:.55em">${h(l.dateLabel)}</span>`, t.contacts.filter((c) => c.leg === l.id))).join('')}
+    ${group('Whole trip · insurance &amp; emergency', t.contacts.filter((c) => c.leg === 'all'))}
   </main>` + footer();
 }
 
@@ -763,7 +1027,7 @@ function lockScreen(msg = '') {
       const key = await importKey(raw);
       const data = await openBundle(state.bundle, key);
       if (document.getElementById('remember').checked) localStorage.setItem(KEY_STORE, JSON.stringify({ salt: state.bundle.kdf.salt, k: toB64(raw) }));
-      start(key, data);
+      start(key, data, raw);
     } catch {
       lockScreen('That passphrase didn\'t work. Check spelling and capitals.');
     }
@@ -824,7 +1088,7 @@ async function onGoogleCredential({ credential }) {
     const key = await importKey(raw);
     const data = await openBundle(state.bundle, key);
     if (document.getElementById('remember')?.checked !== false) localStorage.setItem(KEY_STORE, JSON.stringify({ salt: state.bundle.kdf.salt, k: toB64(raw) }));
-    start(key, data);
+    start(key, data, raw);
   } catch {
     lockMsg('You\'re signed in, but the site was updated and the Google key wasn\'t. Use the passphrase, and tell Jadon.');
   }
@@ -854,6 +1118,9 @@ function render() {
     render.fade = setInterval(() => { fades[i].classList.remove('on'); i = (i + 1) % fades.length; fades[i].classList.add('on'); }, 6000);
   }
   mountMaps();
+  centreLog();
+  tick.day = localISO();
+  updateLiveUI();
   onScrollNav();
   observeReveal();
   updateOffline();
@@ -942,9 +1209,15 @@ document.addEventListener('click', async (e) => {
   if (c) { e.preventDefault(); try { await navigator.clipboard.writeText(c.dataset.copy); toast(`Copied ${c.dataset.copy}`); } catch { toast(c.dataset.copy); } return; }
   const a = e.target.closest('[data-action]')?.dataset.action;
   if (a === 'hide-refs') { prefs.hideRefs = !prefs.hideRefs; savePrefs(); document.body.classList.toggle('hide-refs', prefs.hideRefs); const b = e.target.closest('button'); b.textContent = prefs.hideRefs ? '🙈' : '👁'; b.setAttribute('aria-pressed', prefs.hideRefs); toast(prefs.hideRefs ? 'Booking refs hidden' : 'Booking refs shown'); return; }
+  const dd = document.querySelector('.nav-dd-menu:not([hidden])');
+  if (dd && !e.target.closest('.nav-dd')) { dd.hidden = true; dd.previousElementSibling.setAttribute('aria-expanded', 'false'); }
+  if (a === 'legs-dd') { const b = e.target.closest('button'); const m = b.nextElementSibling; m.hidden = !m.hidden; b.setAttribute('aria-expanded', String(!m.hidden)); return; }
+  if (e.target.closest('.nav-dd-menu a')) { e.target.closest('.nav-dd-menu').hidden = true; }
+  if (a === 'share-loc') { toggleSharing(); return; }
+  if (a === 'loc-zoom') { const id = e.target.closest('[data-target]').dataset.target; const mp = state.maps.find((x) => x.getContainer().id === id); const last = loc.data?.last; if (mp && last) mp.flyTo([last.lat, last.lng], 10, { duration: 0.8 }); return; }
   if (a === 'menu') { document.getElementById('menu').classList.add('open'); return; }
   if (a === 'menu-close') { document.getElementById('menu').classList.remove('open'); return; }
-  if (a === 'lock') { localStorage.removeItem(KEY_STORE); window.google?.accounts?.id?.disableAutoSelect(); state.urls.forEach(async (p) => { try { URL.revokeObjectURL(await p); } catch {} }); state.urls.clear(); location.hash = ''; lockScreen(); return; }
+  if (a === 'lock') { localStorage.removeItem(KEY_STORE); stopWatch(); state.raw = null; loc.token = null; window.google?.accounts?.id?.disableAutoSelect(); state.urls.forEach(async (p) => { try { URL.revokeObjectURL(await p); } catch {} }); state.urls.clear(); location.hash = ''; lockScreen(); return; }
   if (a === 'print') { window.print(); return; }
   if (a === 'list-view') {
     const id = e.target.closest('[data-target]').dataset.target; const map = document.getElementById(id); const list = document.getElementById(id + '-list');
@@ -981,16 +1254,19 @@ document.addEventListener('submit', (e) => {
 });
 
 window.addEventListener('hashchange', () => state.model && render());
-window.addEventListener('online', () => { updateOffline(); refresh(); });
+window.addEventListener('online', () => { updateOffline(); refresh(); flushLoc(); fetchLoc(); });
 window.addEventListener('offline', updateOffline);
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && state.model) refresh(); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && state.model) { refresh(); tick(); startWatch(); flushLoc(); fetchLoc(); } });
 
 // ---------------------------------------------------------------- boot
-function start(key, data) {
+function start(key, data, raw) {
   state.key = key; state.trip = data.trip; state.manifest = data.manifest || {};
+  if (raw) { state.raw = new Uint8Array(raw); loc.token = null; }
   state.model = buildModel(data.trip);
   if (navigator.onLine) localStorage.setItem(SYNC, new Date().toISOString());
   render();
+  if (!start.ticking) { start.ticking = setInterval(tick, 1000); setInterval(() => { if (document.visibilityState === 'visible') fetchLoc(); }, 5 * MS.m); }
+  startWatch(); flushLoc(); fetchLoc();
 }
 
 async function fetchBundle() {
@@ -1021,8 +1297,9 @@ async function boot() {
   const saved = JSON.parse(localStorage.getItem(KEY_STORE) || 'null');
   if (saved && saved.salt === state.bundle.kdf.salt) {
     try {
-      const key = await importKey(b64(saved.k));
-      start(key, await openBundle(state.bundle, key));
+      const raw = b64(saved.k);
+      const key = await importKey(raw);
+      start(key, await openBundle(state.bundle, key), raw);
       return;
     } catch { localStorage.removeItem(KEY_STORE); }
   }
