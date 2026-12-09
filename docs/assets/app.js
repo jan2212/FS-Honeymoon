@@ -229,6 +229,18 @@ function buildModel(trip) {
     }
   });
   nights.forEach((n, i) => { n.n = i + 1; });
+
+  // Days with nothing booked (e.g. the week at Sussurro) still get an entry in the day-by-day,
+  // with that leg's undated activities as ideas, so no day of the trip is blank.
+  const DAY_ICON = { uganda: '🌿', johannesburg: '🏙', mozambique: '🏝', tanzania: '🦁' };
+  nights.forEach((n) => {
+    if (ev.some((e) => e.date === n.date)) return;
+    const ideas = trip.activities.filter((a) => a.leg === n.leg.id && !a.date).map((a) => a.title);
+    ev.push({ kind: 'activity', icon: DAY_ICON[n.leg.id] || '☀️', leg: n.leg.id, date: n.date, time: null, tz: n.stay.tz, sort: '12:00', utc: null,
+      filler: true, title: `Day at ${n.area}`, sub: ideas.length ? `Ideas: ${ideas.join(' · ')}` : n.stay.name, status: 'ok', short: `Day at ${n.area}` });
+  });
+  ev.sort((a, b) => a.date.localeCompare(b.date) || a.sort.localeCompare(b.sort) || order[a.kind] - order[b.kind]);
+  days.splice(0, days.length, ...new Set(ev.map((e) => e.date)));
   const flightsOut = ev.filter((e) => e.kind === 'flight' && e.utc);
   return { legs, legById, placeById, events: ev, totalNights, days, airport, nights, departure: flightsOut[0] || null, homeFlight: flightsOut[flightsOut.length - 1] || null };
 }
@@ -236,6 +248,9 @@ function buildModel(trip) {
 function currentLeg() {
   const t = localISO();
   const m = state.model;
+  // Legs can overlap (the Johannesburg stopovers wrap around Mozambique), so tonight's stay decides.
+  const tonight = m.nights.find((n) => n.date === t);
+  if (tonight) return tonight.leg;
   return m.legs.find((l) => l.start <= t && t < l.end) || m.legs.find((l) => l.start > t) || null;
 }
 function nextEvent() {
@@ -641,7 +656,7 @@ function tripLog() {
     const night = m.nights.find((n) => n.date === today);
     // The next timed item, unless something without a time yet (e.g. a TBC flight) comes on an earlier day.
     const timed = nextEvent();
-    const untimed = m.events.find((x) => !x.utc && x.date > today && x.kind !== 'stay' && (!timed || x.date < timed.date));
+    const untimed = m.events.find((x) => !x.utc && !x.filler && x.date > today && x.kind !== 'stay' && (!timed || x.date < timed.date));
     const e = untimed || timed;
     const where = night
       ? `Night ${night.n} <span class="log-of">of ${nightsTotal}</span> · ${h(night.area)}`
@@ -961,7 +976,6 @@ function pageDocuments() {
     <div class="chipbar">${btn('traveller', 'all', 'Everyone')}${btn('traveller', 'fredi', 'Fredi')}${btn('traveller', 'sophie', 'Sophie')}${btn('traveller', 'both', 'Both')}</div>
     <div class="chipbar">${btn('leg', 'all', 'All legs')}${m.legs.map((l) => btn('leg', l.id, `${l.flag} ${l.name}`)).join('')}</div>
     <div class="doc-grid" style="margin-top:16px">${list.length ? list.map(docCard).join('') : '<div class="empty">Nothing matches.</div>'}</div>
-    ${t.openItems?.length ? `<div class="box warn" style="margin-top:28px"><h4>Still to sort before you go</h4><ul>${t.openItems.map((o) => `<li>${md(o)}</li>`).join('')}</ul></div>` : ''}
   </main>` + footer();
 }
 

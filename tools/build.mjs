@@ -128,20 +128,28 @@ const ref = (f, where) => {
 (trip.stays || []).forEach((s) => ref(s.image, `stays (${s.id}).image`));
 // Documents saved as content/documents/<id>.pdf (or .jpg / .png) are attached automatically.
 // Several files for one document: add a suffix, e.g. 16-klm-etickets-fredi.pdf and 16-klm-etickets-sophie.pdf.
+// Files can also sit in a subfolder (e.g. a folder downloaded from Google Drive).
 const DOC_EXTS = ['.pdf', '.jpg', '.jpeg', '.png', '.webp'];
 const docDir = join(CONTENT, 'documents');
-const docFiles = existsSync(docDir) ? (await readdir(docDir)).filter((f) => !f.startsWith('.') && DOC_EXTS.includes(extname(f).toLowerCase())).sort() : [];
+const docFiles = (await walk(docDir)).map((abs) => toPosix(relative(docDir, abs)))
+  .filter((f) => DOC_EXTS.includes(extname(f).toLowerCase())).sort();
+const baseName = (f) => f.split('/').pop().slice(0, -extname(f).length).toLowerCase();
 const usedDocFiles = new Set();
 (trip.documents || []).forEach((d) => {
   if (!d.id) return;
-  const mine = docFiles.filter((f) => { const base = f.slice(0, -extname(f).length).toLowerCase(); return base === d.id || base.startsWith(d.id + '-'); });
+  // Match "<id>", "<id>-suffix" or "<id>suffix" (e.g. 26-insurance-wurzburger-sophie1).
+  const mine = docFiles.filter((f) => baseName(f).startsWith(d.id));
   if (!mine.length) return;
   mine.forEach((f) => usedDocFiles.add(f));
-  d.files = mine.map((f) => ({ file: `documents/${f}`, label: f.slice(d.id.length, -extname(f).length).replace(/^-/, '').replace(/-/g, ' ') }));
+  d.files = mine.map((f) => {
+    const suffix = baseName(f).slice(d.id.length).replace(/^[-_ ]+/, '').replace(/[-_]/g, ' ');
+    return { file: `documents/${f}`, label: /^\d+$/.test(suffix) ? `part ${suffix}` : suffix };
+  });
   if (!d.file) d.file = d.files[0].file;
 });
 (trip.documents || []).forEach((d) => (d.files || [{ file: d.file }]).forEach((x) => ref(x.file, `documents (${d.title})`)));
 (trip.documents || []).forEach((d) => { if (d.file) usedDocFiles.add(d.file.replace(/^documents\//, '')); });
+// (walk() skips files starting with a dot, so .gitkeep and notes like CHECKLIST.md are ignored: only DOC_EXTS count.)
 docFiles.filter((f) => !usedDocFiles.has(f)).forEach((f) => warn(`content/documents/${f} doesn't match any document id, so it isn't on the site. Rename it (see content/documents/CHECKLIST.md).`));
 
 // Photos dropped into content/photos/trip/<leg>/ are added automatically.
