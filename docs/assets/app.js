@@ -17,6 +17,7 @@ const state = {
   filters: { leg: '', type: '', date: '' },
   photoLeg: 'all',
   docFilter: { traveller: 'all', leg: 'all' },
+  auth: { googleClientId: '', keyEndpoint: '' }, // public settings from auth.json (Sign in with Google)
 };
 
 const prefs = Object.assign({ hideRefs: false }, JSON.parse(localStorage.getItem(PREFS) || '{}'));
@@ -739,9 +740,13 @@ function pagePrint() {
 }
 
 // ---------------------------------------------------------------- lock / errors
+const googleOn = () => Boolean(state.auth.googleClientId && state.auth.keyEndpoint);
+
 function lockScreen(msg = '') {
+  const g = googleOn();
   app.innerHTML = `<main class="lock"><div class="scene">${scene('hero', 'lock')}</div><div class="lock-card">
-    <h1>F&amp;S</h1><p>Private trip site. Enter the passphrase Jadon gave you.</p>
+    <h1>F&amp;S</h1><p>${g ? 'Private trip site. Sign in with your Google account, or use the passphrase Jadon gave you.' : 'Private trip site. Enter the passphrase Jadon gave you.'}</p>
+    ${g ? '<div class="gsi" id="gsi"></div><div class="lock-or"><span>or use the passphrase</span></div>' : ''}
     <form class="lock-form" id="unlock">
       <label class="sr-only" for="pass">Passphrase</label>
       <input id="pass" type="password" autocomplete="current-password" placeholder="Passphrase" required autofocus>
@@ -763,6 +768,66 @@ function lockScreen(msg = '') {
       lockScreen('That passphrase didn\'t work. Check spelling and capitals.');
     }
   });
+  if (g) setupGoogle();
+}
+
+// ---------------------------------------------------------------- Sign in with Google
+// Google gives the browser a signed ID token. The Apps Script key server (apps-script/Code.gs)
+// checks it and, if the email is on its allowlist, returns the decryption key.
+let gsiLoading = null;
+function loadGsi() {
+  if (window.google?.accounts?.id) return Promise.resolve();
+  gsiLoading ||= new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = 'https://accounts.google.com/gsi/client'; s.async = true;
+    s.onload = resolve; s.onerror = () => { gsiLoading = null; s.remove(); reject(new Error('gsi')); };
+    document.head.append(s);
+  });
+  return gsiLoading;
+}
+
+const lockMsg = (m) => { const el = document.querySelector('.lock-error'); if (el) el.textContent = m; };
+
+async function setupGoogle() {
+  const el = document.getElementById('gsi');
+  try { await loadGsi(); } catch {
+    if (el) el.innerHTML = '<p class="gsi-note">Google sign-in needs a connection. Use the passphrase instead.</p>';
+    return;
+  }
+  if (!el?.isConnected) return;
+  google.accounts.id.initialize({ client_id: state.auth.googleClientId, callback: onGoogleCredential, auto_select: false, cancel_on_tap_outside: true });
+  google.accounts.id.renderButton(el, { theme: 'filled_black', shape: 'pill', size: 'large', text: 'signin_with', logo_alignment: 'center', width: Math.max(200, Math.min(400, el.clientWidth || 300)) });
+}
+
+async function onGoogleCredential({ credential }) {
+  lockMsg('Checking your account…');
+  let out;
+  try {
+    // text/plain keeps this a "simple" request, which Apps Script accepts without a CORS preflight.
+    const res = await fetch(state.auth.keyEndpoint, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ credential }) });
+    out = await res.json();
+  } catch {
+    lockMsg('Couldn\'t reach the sign-in service. Check your connection, or use the passphrase.');
+    return;
+  }
+  if (!out?.ok) {
+    const why = {
+      'not-allowed': `${out.email || 'That account'} doesn't have access. Sign in with the account Jadon added, or use the passphrase.`,
+      'not-configured': 'Google sign-in isn\'t set up yet. Use the passphrase for now.',
+      expired: 'The sign-in took too long. Please try again.',
+    };
+    lockMsg(why[out?.error] || 'Google sign-in didn\'t work. Try again, or use the passphrase.');
+    return;
+  }
+  try {
+    const raw = b64(out.key);
+    const key = await importKey(raw);
+    const data = await openBundle(state.bundle, key);
+    if (document.getElementById('remember')?.checked !== false) localStorage.setItem(KEY_STORE, JSON.stringify({ salt: state.bundle.kdf.salt, k: toB64(raw) }));
+    start(key, data);
+  } catch {
+    lockMsg('You\'re signed in, but the site was updated and the Google key wasn\'t. Use the passphrase, and tell Jadon.');
+  }
 }
 
 function notBuilt() {
@@ -879,7 +944,7 @@ document.addEventListener('click', async (e) => {
   if (a === 'hide-refs') { prefs.hideRefs = !prefs.hideRefs; savePrefs(); document.body.classList.toggle('hide-refs', prefs.hideRefs); const b = e.target.closest('button'); b.textContent = prefs.hideRefs ? '🙈' : '👁'; b.setAttribute('aria-pressed', prefs.hideRefs); toast(prefs.hideRefs ? 'Booking refs hidden' : 'Booking refs shown'); return; }
   if (a === 'menu') { document.getElementById('menu').classList.add('open'); return; }
   if (a === 'menu-close') { document.getElementById('menu').classList.remove('open'); return; }
-  if (a === 'lock') { localStorage.removeItem(KEY_STORE); state.urls.forEach(async (p) => { try { URL.revokeObjectURL(await p); } catch {} }); state.urls.clear(); location.hash = ''; lockScreen(); return; }
+  if (a === 'lock') { localStorage.removeItem(KEY_STORE); window.google?.accounts?.id?.disableAutoSelect(); state.urls.forEach(async (p) => { try { URL.revokeObjectURL(await p); } catch {} }); state.urls.clear(); location.hash = ''; lockScreen(); return; }
   if (a === 'print') { window.print(); return; }
   if (a === 'list-view') {
     const id = e.target.closest('[data-target]').dataset.target; const map = document.getElementById(id); const list = document.getElementById(id + '-list');
@@ -949,7 +1014,9 @@ async function refresh() {
 async function boot() {
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
   if (!window.crypto?.subtle) { app.innerHTML = '<main class="wrap page-head"><h1 class="hero-word">Use https</h1><p>This site must be opened over https (or on localhost) so it can decrypt.</p></main>'; return; }
+  const authReq = fetch('auth.json', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
   try { state.bundle = await fetchBundle(); } catch { state.bundle = null; }
+  Object.assign(state.auth, await authReq);
   if (!state.bundle) { notBuilt(); return; }
   const saved = JSON.parse(localStorage.getItem(KEY_STORE) || 'null');
   if (saved && saved.salt === state.bundle.kdf.salt) {
@@ -959,7 +1026,7 @@ async function boot() {
       return;
     } catch { localStorage.removeItem(KEY_STORE); }
   }
-  lockScreen(saved ? 'The passphrase has changed. Please enter the new one.' : '');
+  lockScreen(saved ? (googleOn() ? 'The site\'s key has changed. Please sign in again.' : 'The passphrase has changed. Please enter the new one.') : '');
 }
 
 boot();

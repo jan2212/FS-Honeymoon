@@ -108,6 +108,63 @@ git push
 
 ---
 
+## Sign in with Google (optional, about 20 minutes)
+
+With this set up, Fredi and Sophie can open the site with their Google account instead of typing the passphrase. The passphrase still works as a fallback.
+
+**How it works:** the lock screen shows a **Sign in with Google** button. Google gives the browser a signed token, and the site sends it to a small Apps Script web app (`apps-script/Code.gs`). The script checks the token with Google and, if the email is on its allowlist, returns the decryption key. The phone stores the key, so after one sign-in the site opens offline. The allowlist and the key live in the script's **Script Properties**, never in this repo (the repo and site are public).
+
+### 1. Google Cloud: create the OAuth client
+
+1. Go to <https://console.cloud.google.com/>, create a project (e.g. `fs-honeymoon`), and select it.
+2. **APIs & Services → OAuth consent screen** (Google Auth Platform → Branding/Audience): app name `F&S`, your email as support and developer contact. Audience: **External**. You can leave it in **Testing** and add the three emails as **test users**, which is an extra lock: no one else can even sign in. (Testing mode is fine here because the site only asks for the basic profile and email.)
+3. **APIs & Services → Credentials → Create credentials → OAuth client ID**, type **Web application**.
+4. Under **Authorised JavaScript origins**, add:
+   - `https://jadon-holy.github.io`
+   - `http://localhost`
+   - `http://localhost:5501` (Live Server)
+   - `http://localhost:8080` (`node tools/serve.mjs`)
+
+   No redirect URIs are needed.
+5. Copy the **Client ID** (ends in `.apps.googleusercontent.com`).
+
+### 2. Apps Script: the key server
+
+1. Go to <https://script.google.com/> → **New project**, name it `F&S key server`.
+2. Replace the contents of `Code.gs` with `apps-script/Code.gs` from this repo.
+3. Get the key: in this folder run `node tools/site-key.mjs` and enter the passphrase.
+4. **Project Settings (⚙) → Script properties → Add script property**, three times:
+
+   | Property | Value |
+   |---|---|
+   | `CLIENT_ID` | the Client ID from step 1 |
+   | `ALLOWED_EMAILS` | the three Google account emails, comma-separated (keep them out of this repo, which is public) |
+   | `SITE_KEY` | the output of `node tools/site-key.mjs` |
+
+5. **Deploy → New deployment → ⚙ Web app.** Execute as: **Me**. Who has access: **Anyone** (the script does its own checks). Click **Deploy**, approve the permissions (it only needs to call Google's token check), and copy the **Web app URL** (ends in `/exec`).
+
+### 3. Point the site at them
+
+Edit `docs/auth.json` (it's public, and neither value is secret):
+
+```json
+{
+  "googleClientId": "1234…apps.googleusercontent.com",
+  "keyEndpoint": "https://script.google.com/macros/s/AKfy…/exec"
+}
+```
+
+Check it locally (Live Server or `node tools/serve.mjs`), then commit and push. With both values empty, the site shows only the passphrase, as before.
+
+### Keeping it working
+
+- **After `node tools/build.mjs --rotate`**, run `node tools/site-key.mjs` again and update `SITE_KEY`. Until then, Google sign-in says the key is out of date and asks for the passphrase. Normal builds don't change the key.
+- **If you edit `Code.gs`**, use **Deploy → Manage deployments → ✏️ → Version: New version**, so the URL stays the same.
+- **Adding or removing someone:** edit `ALLOWED_EMAILS` (and the test users, if you kept Testing mode). Removing someone stops new sign-ins, but a phone that already has the key keeps it. To cut a device off completely, `--rotate` and update `SITE_KEY`.
+- **Who signed in:** Apps Script → **Executions** logs every attempt with the email.
+
+---
+
 ## Updating the trip
 
 Every page is generated from **one file, `content/trip.json`**. To change anything:
@@ -268,9 +325,13 @@ fs-honeymoon/
 │   ├── assets/             ← app.js, styles.css, icons
 │   ├── data/               ← encrypted output of the build (commit this)
 │   ├── sw.js               ← offline support
+│   ├── auth.json           ← public Google sign-in settings (client ID, key server URL)
 │   └── manifest.webmanifest, robots.txt, .nojekyll
+├── apps-script/
+│   └── Code.gs             ← the key server for Sign in with Google (paste into Apps Script)
 └── tools/
     ├── build.mjs           ← checks + encrypts content/ → docs/data/
+    ├── site-key.mjs        ← prints the key for the Apps Script SITE_KEY property
     └── serve.mjs           ← local preview server
 ```
 

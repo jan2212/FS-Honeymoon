@@ -60,6 +60,10 @@ ul { margin: 0; padding: 0; }
 .lock-form { display: grid; gap: 10px; padding: 10px; border-radius: 24px; background: rgba(255,255,255,.16); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border: 1px solid rgba(255,255,255,.25); }
 .lock-form input[type=password] { width: 100%; border: 0; border-radius: 14px; padding: 14px 16px; font: inherit; font-size: 16px; background: rgba(255,255,255,.95); color: var(--ink); }
 .lock-form label { display: flex; gap: 8px; align-items: center; justify-content: center; font-size: 13px; opacity: .9; }
+.gsi { display: flex; justify-content: center; min-height: 44px; margin-bottom: 4px; }
+.gsi-note { font-size: 13px; opacity: .85; margin: 0 !important; }
+.lock-or { display: flex; align-items: center; gap: 12px; margin: 14px 0; font-size: 12px; opacity: .8; }
+.lock-or::before, .lock-or::after { content: ""; flex: 1; height: 1px; background: rgba(255,255,255,.35); }
 .lock-error { color: #FFD7D7; font-size: 14px; min-height: 1.5em; }
 
 /* ---------- buttons, pills, chips ---------- */

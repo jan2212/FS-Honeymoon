@@ -2,7 +2,7 @@
 // - Encrypted files in data/f/ never change (the name changes with the content), so cache-first.
 // - Everything else is network-first with a short timeout, falling back to the cache.
 //   That way updates arrive as soon as there's signal, and the site still opens without it.
-const CACHE = 'fs-honeymoon-v1';
+const CACHE = 'fs-honeymoon-v2';
 const SHELL = ['./', 'index.html', 'assets/styles.css', 'assets/app.js', 'assets/icon.svg', 'manifest.webmanifest', 'data/bundle.json'];
 
 self.addEventListener('install', (e) => {
@@ -25,6 +25,8 @@ self.addEventListener('fetch', (e) => {
 
   // Map tiles: don't cache, there are too many.
   if (/tile|basemaps|maptiler|stadiamaps/.test(url.hostname)) return;
+  // Google sign-in and the Apps Script key server: always straight to the network.
+  if (/(^|\.)(accounts\.google\.com|script\.google\.com|script\.googleusercontent\.com)$/.test(url.hostname)) return;
 
   if (url.origin === location.origin && url.pathname.includes('/data/f/')) {
     e.respondWith(
