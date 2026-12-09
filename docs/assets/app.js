@@ -489,10 +489,6 @@ function photoStrip(list) {
   if (!list.length) return '';
   return `<div class="strip">${list.map((p) => `<figure data-photo="${h(p.file)}">${fileImg(p.file, p.alt || p.caption)}</figure>`).join('')}</div>`;
 }
-function albumButton(legId) {
-  const url = state.trip.albums?.[legId] || state.trip.albums?.all;
-  return url ? `<a class="btn" href="${h(url)}" target="_blank" rel="noopener">＋ Add photos</a>` : `<span class="btn disabled" aria-disabled="true">＋ Add photos</span> ${tbc('Shared album link TBC')}`;
-}
 
 function mapBlock(id, { legId = null, compact = false } = {}) {
   return `<div class="map-shell ${compact ? 'compact' : ''}">
@@ -870,18 +866,13 @@ function pageHome() {
   <section class="section" id="legs"><div class="wrap">
     ${sectionChip('03', 'The Legs')}
     <div class="sec-head"><h2 class="headline">Pick the Leg</h2><p>Tap a leg for flights, stays, transfers and what to pack.</p></div>
-    ${filterBar('home')}
     <div class="leg-cards" style="margin-top:20px">${m.legs.map(legCard).join('')}</div>
   </div></section>
 
-  <section class="section" id="timeline"><div class="wrap">
-    <div class="sec-head"><h2 class="headline">The Trip, <span class="l2">day by day</span></h2><p>Times are local, with the time zone underneath.</p></div>
-    <div data-timeline="home">${timeline(filteredEvents())}</div>
-  </div></section>
 
   <section class="section"><div class="wrap teasers">
     <a class="teaser" href="#/documents"><span class="big">📄</span>${sectionChip('04', 'Documents')}<h3>Key documents</h3><p class="muted">${t.documents.length} items · visas, tickets, insurance</p></a>
-    <a class="teaser dark" href="#/photos"><span class="big">📷</span><span class="section-chip" style="background:#222;border-color:#333"><b style="background:#fff;color:#111">05</b>Photos</span><h3>Your photos</h3><p class="muted">Add yours from your phone</p></a>
+    <a class="teaser dark" href="#/photos"><span class="big">📷</span><span class="section-chip" style="background:#222;border-color:#333"><b style="background:#fff;color:#111">05</b>Photos</span><h3>Your photos</h3><p class="muted">The wedding and the trip</p></a>
   </div></section>
   ` + footer();
 }
@@ -959,7 +950,7 @@ function pageLeg(id) {
     ${sec('pack', 'Pack &amp; know', `<ul class="list">${l.pack.map((p) => `<li><span>${md(p)}</span></li>`).join('')}</ul>`)}
     ${sec('contacts', 'Contacts', `<div class="contact-grid">${contacts.map(contactCard).join('')}</div>`)}
     ${sec('docs', 'Documents', docs.length ? `<div class="doc-grid">${docs.map(docCard).join('')}</div>` : '<div class="empty">No documents specific to this leg. See <a href="#/documents">all documents</a>.</div>')}
-    ${sec('photos', 'Photos', `${photos.length ? photoStrip(photos) : '<div class="empty">No photos yet.</div>'}<div style="margin-top:16px">${albumButton(id)}</div>`)}
+    ${photos.length ? sec('photos', 'Photos', photoStrip(photos)) : ''}
     <div class="leg-nav">${prev ? `<a class="btn secondary" href="#/${prev.id}">← ${h(prev.name)}</a>` : ''}<span style="flex:1"></span>${next ? `<a class="btn secondary" href="#/${next.id}">${h(next.name)} →</a>` : ''}</div>
   </main></div>` + footer();
 }
@@ -985,8 +976,7 @@ function pagePhotos() {
   const btn = (v, label) => `<button type="button" data-photoleg="${v}" aria-pressed="${sel === v}">${label}</button>`;
   return nav('photos') + `<main class="wrap">
     <div class="page-head"><h1 class="hero-word">Your Photos</h1>
-      <p>Add photos to the shared album from your phone. Jadon adds favourites here, and they're saved to your phone for offline viewing.</p>
-      <div class="actions">${albumButton(sel === 'all' || sel === 'couple' ? 'all' : sel)}</div></div>
+      <p>The wedding and the best moments of the trip. Tap a photo to see it full screen. They're saved on your phone, so they open offline.</p></div>
     <div class="chipbar">${btn('all', 'All')}${btn('couple', '💍 Wedding')}${m.legs.map((l) => btn(l.id, `${l.flag} ${l.name}`)).join('')}</div>
     ${list.length ? `<div class="masonry" style="margin-top:16px">${list.map((p) => `<figure data-photo="${h(p.file)}">${fileImg(p.file, p.alt || p.caption)}${p.caption ? `<figcaption class="chip">${h(p.caption)}</figcaption>` : ''}</figure>`).join('')}</div>` : '<div class="empty" style="margin-top:16px">No photos here yet.</div>'}
   </main>` + footer();
@@ -1004,26 +994,35 @@ function pageContacts() {
 
 function pagePrint() {
   const t = state.trip; const m = state.model;
-  const legName = (id) => m.legById[id]?.name || '';
-  const r = (v) => (v ? `<code>${h(v)}</code>` : '—');
-  return nav('print') + `<main class="wrap print-page">
-    <div class="no-print" style="display:flex;gap:8px;margin-bottom:20px"><button class="btn" data-action="print">🖨 Print</button><a class="btn secondary" href="#/documents">← Documents</a></div>
-    <h1>${h(t.trip.travellers.join(' & '))} · ${h(t.trip.title)}</h1><p class="muted">${h(t.trip.dateLabel)} · printed ${h(localISO())} · data updated ${h(t.meta.updated)}</p>
-    <h2>Flights</h2><div class="table-wrap"><table><thead><tr><th>Date</th><th>Route</th><th>Flight</th><th>Dep</th><th>Arr</th><th>Ref</th><th>Baggage</th></tr></thead><tbody>
-      ${t.flights.map((f) => `<tr><td class="nowrap">${fmtDay(f.date)}</td><td>${[f.from, f.via, f.to].filter(Boolean).join(' → ')}</td><td>${h(f.airline)} ${h(f.number)}</td><td class="nowrap">${f.dep ? `${h(f.dep)} ${h(f.depTz)}` : 'TBC'}</td><td class="nowrap">${f.arr ? `${h(f.arr)}${f.arrDays ? '+1' : ''} ${h(f.arrTz)}` : 'TBC'}</td><td>${r(f.ref)}</td><td>${h(f.baggage || '')}</td></tr>`).join('')}
-    </tbody></table></div>
-    <h2>Stays</h2><div class="table-wrap"><table><thead><tr><th>Dates</th><th>Leg</th><th>Property</th><th>Room · board</th><th>Ref</th><th>Phone</th></tr></thead><tbody>
-      ${t.stays.map((s) => `<tr><td class="nowrap">${fmtShort(s.checkIn)} → ${fmtShort(s.checkOut)}</td><td>${h(legName(s.leg))}</td><td>${h(s.name)}</td><td>${h([s.room, s.board].filter(Boolean).join(' · '))}</td><td>${r(s.ref)}</td><td class="nowrap">${h(s.phone || '')}</td></tr>`).join('')}
-    </tbody></table></div>
-    <h2>Transfers</h2><div class="table-wrap"><table><thead><tr><th>Date</th><th>From → To</th><th>Provider</th><th>Time</th></tr></thead><tbody>
-      ${t.transfers.map((x) => `<tr><td class="nowrap">${fmtDay(x.date)}</td><td>${h(x.from)} → ${h(x.to)}</td><td>${h(x.provider || 'TBC')}</td><td>${h(x.time || 'TBC')}</td></tr>`).join('')}
-    </tbody></table></div>
-    <h2>Contacts</h2><div class="table-wrap"><table><tbody>
-      ${t.contacts.filter((c) => c.phone?.length || c.email).map((c) => `<tr><td>${h(c.name)}</td><td>${h(c.org)}</td><td class="nowrap">${h((c.phone || []).join(' / '))}</td><td>${h(c.email || '')}</td></tr>`).join('')}
-    </tbody></table></div>
-    <h2>Documents to carry</h2><div class="table-wrap"><table><tbody>
-      ${t.documents.map((d) => `<tr><td>☐</td><td>${h(d.title)}</td><td>${h(d.traveller)}</td><td>${h(DOC_STATUS[d.status])}</td></tr>`).join('')}
-    </tbody></table></div>
+  const leg = (id) => { const l = m.legById[id]; return l ? `${h(l.flag)} ${h(l.name)}` : 'Whole trip'; };
+  const r = (v) => (v ? `<code>${h(v)}</code>` : '<span class="muted">—</span>');
+  const who = { both: 'Both', fredi: 'Fredi', sophie: 'Sophie' };
+  const inApp = (d) => (d.files || (d.file ? [{ file: d.file }] : [])).some((x) => state.manifest[x.file]);
+  const table = (cols, rows) => `<table><colgroup>${cols.map(([, w]) => `<col${w ? ` style="width:${w}"` : ''}>`).join('')}</colgroup>
+    <thead><tr>${cols.map(([c]) => `<th>${c}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table>`;
+  return nav('print') + `<main class="wrap">
+    <div class="no-print print-tools"><button class="btn" data-action="print">🖨 Print or save as PDF</button><a class="btn secondary" href="#/documents">← Documents</a></div>
+    <article class="print-page">
+      <header class="print-head">
+        <div><span class="small muted">Itinerary</span><h1>${h(t.trip.travellers.join(' & '))} · ${h(t.trip.title)}</h1><p>${h(t.trip.dateLabel)} · ${h(t.trip.countries.join(' · '))}</p></div>
+        <p class="print-meta">Printed ${h(fmt(localISO(), { day: 'numeric', month: 'short', year: 'numeric' }))}<br>Data updated ${h(fmt(t.meta.updated, { day: 'numeric', month: 'short', year: 'numeric' }))}<br>All times are local</p>
+      </header>
+
+      <section><h2>✈️ Flights</h2>${table([['Date', '13%'], ['Route', '14%'], ['Flight', '20%'], ['Departs', '11%'], ['Arrives', '11%'], ['Ref', '11%'], ['Baggage', '']],
+        t.flights.map((f) => `<tr><td class="nowrap">${fmtDay(f.date)}</td><td>${[f.from, f.via, f.to].filter(Boolean).join(' → ')}</td><td>${h(f.airline)}<br><span class="muted">${h(f.number)}${f.class ? ` · ${h(f.class)}` : ''}</span></td><td class="nowrap">${f.dep ? `${h(f.dep)} <span class="muted">${h(f.depTz)}</span>` : 'TBC'}</td><td class="nowrap">${f.arr ? `${h(f.arr)}${f.arrDays ? '<sup>+1</sup>' : ''} <span class="muted">${h(f.arrTz)}</span>` : 'TBC'}</td><td>${r(f.ref)}</td><td>${h(f.baggage || '')}</td></tr>`))}</section>
+
+      <section><h2>🏨 Stays</h2>${table([['Dates', '15%'], ['Where', '13%'], ['Property', '27%'], ['Room · board', '22%'], ['Ref', '11%'], ['Phone', '']],
+        t.stays.map((s) => `<tr><td class="nowrap">${fmtShort(s.checkIn)} → ${fmtShort(s.checkOut)}<br><span class="muted">${plural(nightsBetween(s.checkIn, s.checkOut), 'night')}</span></td><td>${leg(s.leg)}</td><td>${h(s.name)}</td><td>${h([s.room, s.board].filter(Boolean).join(' · '))}</td><td>${r(s.ref)}</td><td class="nowrap">${h(s.phone || '')}</td></tr>`))}</section>
+
+      <section><h2>🚗 Transfers</h2>${table([['Date', '13%'], ['From → to', '45%'], ['Provider', '20%'], ['Time', '']],
+        t.transfers.map((x) => `<tr><td class="nowrap">${fmtDay(x.date)}</td><td>${h(x.from)} → ${h(x.to)}${x.type ? `<br><span class="muted">${h(x.type)}</span>` : ''}</td><td>${h(x.provider || 'TBC')}</td><td>${h(x.time || 'TBC')}</td></tr>`))}</section>
+
+      <section><h2>📞 Contacts</h2>${table([['Leg', '13%'], ['Name', '30%'], ['Phone', '27%'], ['Email', '']],
+        t.contacts.filter((c) => c.phone?.length || c.email).map((c) => `<tr><td>${leg(c.leg)}</td><td>${h(c.name)}<br><span class="muted">${h(c.org)}</span></td><td>${(c.phone || []).map(h).join('<br>')}</td><td class="break">${h(c.email || '')}</td></tr>`))}</section>
+
+      <section><h2>📄 Documents to carry</h2>${table([['', '5%'], ['Document', '45%'], ['For', '13%'], ['Leg', '17%'], ['In the app', '']],
+        t.documents.filter((d) => d.id).map((d) => `<tr><td class="box-cell">☐</td><td>${h(d.title)}</td><td>${h(who[d.traveller] || d.traveller)}</td><td>${leg(d.leg)}</td><td>${inApp(d) ? '✓' : '<span class="muted">Not yet</span>'}</td></tr>`))}</section>
+    </article>
   </main>`;
 }
 
@@ -1274,7 +1273,6 @@ document.addEventListener('submit', (e) => {
   state.filters = { leg: fd.get('leg') ?? state.filters.leg, type: fd.get('type') || '', date: fd.get('date') || '' };
   const box = document.querySelector(`[data-timeline="${f.dataset.filter}"]`);
   box.innerHTML = timeline(filteredEvents());
-  if (f.dataset.filter === 'home') document.getElementById('timeline').scrollIntoView({ behavior: 'smooth' });
 });
 
 window.addEventListener('hashchange', () => state.model && render());

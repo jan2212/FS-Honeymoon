@@ -424,12 +424,31 @@ td.nowrap { white-space: nowrap; }
   .flightpath .reveal { stroke-dashoffset: 0; }
 }
 
-/* ---------- print ---------- */
-.print-page { padding: 32px 0; }
-.print-page h1 { font-size: 40px; letter-spacing: -.03em; }
-.print-page h2 { font-size: 20px; font-weight: 500; margin: 28px 0 10px; }
-.print-page table { font-size: 12px; }
-.print-page th, .print-page td { padding: 6px 8px; }
+/* ---------- print page ---------- */
+.print-tools { display: flex; flex-wrap: wrap; gap: 8px; margin: 24px 0 16px; }
+.print-page { max-width: 960px; margin: 0 auto 64px; padding: clamp(22px, 5vw, 48px); background: var(--surface); border: 1px solid var(--line); border-radius: 20px; }
+.print-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 20px; flex-wrap: wrap; padding-bottom: 16px; border-bottom: 2px solid var(--ink); }
+.print-head h1 { font-size: clamp(26px, 4vw, 38px); font-weight: 500; letter-spacing: -.03em; line-height: 1.1; margin: 2px 0 6px; }
+.print-head p { color: var(--ink-2); font-size: 14px; }
+.print-meta { text-align: right; font-size: 12px !important; line-height: 1.6; }
+.print-page section { margin-top: 28px; }
+.print-page h2 { font-size: 15px; font-weight: 600; letter-spacing: 0; margin: 0 0 10px; }
+.print-page table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 12px; line-height: 1.45; }
+.print-page th { text-align: left; font-size: 11px; font-weight: 600; color: var(--ink-2); background: #F4F3EF; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.print-page td { padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; overflow-wrap: anywhere; }
+.print-page tbody tr:nth-child(even) td { background: #FBFAF8; }
+.print-page td .muted { font-size: 11px; }
+.print-page td.nowrap { white-space: nowrap; overflow-wrap: normal; }
+.print-page code { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 11px; background: none; padding: 0; }
+.print-page sup { font-size: 9px; }
+.print-page .box-cell { font-size: 14px; }
+@media (max-width: 700px) {
+  .print-page { border-radius: 16px; }
+  .print-page table { table-layout: auto; min-width: 640px; }
+  .print-page section { overflow-x: auto; }
+  .print-meta { text-align: left; }
+}
+@page { size: A4; margin: 16mm 14mm 18mm; }
 @media print {
   .nav, .tabbar, .footer, .offline, .no-print, .toast { display: none !important; }
   body { background: #fff; padding: 0; }
@@ -438,6 +457,15 @@ td.nowrap { white-space: nowrap; }
   table { page-break-inside: auto; } tr { page-break-inside: avoid; }
   body.hide-refs .ref code { filter: none; }
   .ref button { display: none; }
+  .print-tools { display: none; }
+  .print-page { max-width: none; margin: 0; padding: 0; border: 0; border-radius: 0; }
+  .print-page section { margin-top: 18px; overflow: visible; }
+  .print-page h2 { break-after: avoid; }
+  .print-page table { table-layout: fixed; min-width: 0; font-size: 10.5px; }
+  .print-page thead { display: table-header-group; }
+  .print-page th, .print-page td { padding: 6px 8px; }
+  .print-page th, .print-page tbody tr:nth-child(even) td { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  main.wrap { padding: 0; }
 }
 
 /* ---------- trip log & countdown (homepage) ---------- */
