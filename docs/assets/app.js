@@ -316,17 +316,8 @@ function footer() {
       <div><h4>Agents</h4><ul>${['Bridget Cohen', 'Vanessa', 'Jacqueline FitzGerald'].map((n) => agentLine(pick(n))).join('')}</ul></div>
       <div><h4>More</h4><ul><li><a href="#/contacts">All contacts →</a></li><li><a href="#/print">Print the itinerary →</a></li></ul></div>
     </div>
-    ${photoCredits()}
     <div class="footer-bottom"><span>Last updated ${h(fmt(t.meta.updated, { day: 'numeric', month: 'long', year: 'numeric' }))}</span><span><button data-action="lock">Lock this device</button></span></div>
   </div></footer>`;
-}
-
-function photoCredits() {
-  const t = state.trip; const seen = new Map();
-  [...t.legs, ...t.stays].forEach((x) => { if (x.image && x.credit && !seen.has(x.image)) seen.set(x.image, x); });
-  if (!seen.size) return '';
-  const item = (x) => `<li>${x.creditUrl ? `<a href="${h(x.creditUrl)}" target="_blank" rel="noopener">${h(x.creditTitle || 'Photo')}</a>` : h(x.creditTitle || 'Photo')}: ${h(x.credit)}</li>`;
-  return `<details class="credits"><summary>Photo credits</summary><ul>${[...seen.values()].map(item).join('')}</ul></details>`;
 }
 
 function sectionChip(n, label) { return `<span class="section-chip"><b>${h(n)}</b>${h(label)}</span>`; }
