@@ -206,6 +206,10 @@ function buildModel(trip) {
     else if (flights.length && /airport|airstrip/i.test(e.from)) { const f = flights[flights.length - 1]; e.sort = shiftTime(f.arrSort || f.sort, 1); }
     else e.sort = '12:30';
   });
+  // A check-out time is the latest you may leave. On days you leave earlier, it only confuses, so hide it.
+  ev.filter((e) => e.icon === '🧳' && e.time).forEach((e) => {
+    if (ev.some((x) => x !== e && x.date === e.date && x.time && x.time < e.time)) e.time = null;
+  });
   const order = { stay: 0, transfer: 1, flight: 2, activity: 3 };
   ev.sort((a, b) => a.date.localeCompare(b.date) || a.sort.localeCompare(b.sort) || order[a.kind] - order[b.kind]);
   ev.forEach((e) => { e.utc = e.time ? toUTC(e.date, e.time, e.tz) : null; });
