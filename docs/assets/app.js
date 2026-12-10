@@ -191,7 +191,7 @@ function buildModel(trip) {
   });
   trip.transfers.forEach((t) => ev.push({
     kind: 'transfer', icon: '🚗', leg: t.leg, date: t.date, time: t.time, tz: t.tz, sort: t.time,
-    title: `${t.from} → ${t.to}`, sub: [t.provider, t.type].filter(Boolean).join(' · ') + (t.notes ? ` — ${t.notes}` : ''),
+    title: `${t.from} → ${t.to}`, sub: [t.provider, t.type].filter(Boolean).join(' · ') + (t.notes ? ` — ${t.notes}` : '') + (t.driver ? ` Driver: ${t.driver}.` : ''),
     status: t.status, short: `Transfer to ${t.to}`, from: t.from, to: t.to,
   }));
   trip.activities.filter((a) => a.date).forEach((a) => ev.push({
