@@ -195,7 +195,7 @@ function buildModel(trip) {
     status: t.status, short: `Transfer to ${t.to}`, from: t.from, to: t.to,
   }));
   trip.activities.filter((a) => a.date).forEach((a) => ev.push({
-    kind: 'activity', icon: /gorilla/i.test(a.title) ? '🦍' : /birthday/i.test(a.title) ? '🎂' : '✨', leg: a.leg, date: a.date, time: a.time, tz: legById[a.leg] ? (trip.stays.find((s) => s.leg === a.leg)?.tz || 'EAT') : 'EAT',
+    kind: 'activity', icon: /gorilla/i.test(a.title) ? '🦍' : /birthday/i.test(a.title) ? '🎂' : '✨', leg: a.leg, date: a.date, time: a.time, tz: a.tz || (trip.stays.find((s) => s.leg === a.leg && s.checkIn <= a.date && a.date < s.checkOut) || trip.stays.find((s) => s.leg === a.leg))?.tz || 'EAT',
     sort: a.time || '09:00', title: a.title, sub: a.notes || '', status: a.status, short: a.title,
   }));
 
@@ -928,12 +928,8 @@ function pageLeg(id) {
     </div>
   </section>
   <main class="wrap">
-    <section class="leg-sec glance">
+    <section class="leg-sec glance" style="grid-template-columns:1fr;max-width:820px">
       <div class="stack"><div class="tint-line"></div><div class="pills">${l.pills.map((p) => `<span class="pill">${h(p)}</span>`).join('')}</div><p>${h(l.intro)}</p></div>
-      <div class="stack">
-        ${l.warnings?.length ? `<div class="box danger"><h4>⚠️ Watch out</h4><ul>${l.warnings.map((w) => `<li>${md(w)}</li>`).join('')}</ul></div>` : ''}
-        ${l.todo?.length ? `<div class="box warn"><h4>Still being sorted</h4><ul>${l.todo.map((w) => `<li>${md(w)}</li>`).join('')}</ul></div>` : `<div class="box" style="background:#EEF6F0;border:1px solid #CFE6D7"><h4>${dot('ok')} Everything on this leg is booked</h4></div>`}
-      </div>
     </section>
     ${sec('leg-map', 'Map', mapBlock('map-leg', { legId: id, compact: true }))}
     ${sec('days', 'Day by day', timeline(m.events.filter((e) => e.leg === id), { scrollToday: false }))}

@@ -108,7 +108,7 @@ for (const [name, list] of Object.entries({ flights: trip.flights, stays: trip.s
 });
 (trip.stays || []).forEach((s, i) => {
   check(isDate(s.checkIn) && isDate(s.checkOut) && s.checkIn < s.checkOut, `stays[${i}] (${s.name}): checkIn/checkOut dates are wrong`);
-  check(placeIds.has(s.place), `stays[${i}] (${s.name}): unknown place "${s.place}"`);
+  check(s.place == null || placeIds.has(s.place), `stays[${i}] (${s.name}): unknown place "${s.place}" (use null for no map pin)`);
 });
 (trip.transfers || []).forEach((t, i) => check(isTime(t.time), `transfers[${i}]: time must look like 09:30 (or null)`));
 (trip.places || []).forEach((p) => check(legIds.has(p.leg), `places (${p.name}): unknown leg "${p.leg}"`));
